@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="es-CL">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#142630" />
+    <title>Visor IFC · Interhaus</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="identity">
+        <span class="identity-mark" aria-hidden="true">I<span>·</span></span>
+        <div>
+          <p class="eyebrow">Interhaus / exploración BIM</p>
+          <h1>Visor IFC</h1>
+        </div>
+      </div>
+      <span class="local-badge">Archivos locales · sin subir datos</span>
+    </header>
+
+    <main class="workspace">
+      <section class="pane model-pane" aria-labelledby="model-title">
+        <header class="pane-head">
+          <div>
+            <span class="pane-index">01 / MODELO</span>
+            <h2 id="model-title">Modelo 3D</h2>
+          </div>
+          <div class="model-actions">
+            <button id="toggle-filters" class="mode-button" type="button" aria-expanded="false" disabled>Filtros</button>
+            <button id="copy-view-link" class="mode-button" type="button" title="Copiar enlace con filtros y colorize (Ctrl+L)" disabled>Copiar vista</button>
+            <button id="look-mode" class="mode-button" type="button" aria-pressed="false" disabled>Mirar 360°</button>
+            <label class="file-button" for="ifc-file">Abrir IFC</label>
+            <input id="ifc-file" class="visually-hidden" type="file" accept=".ifc" />
+          </div>
+        </header>
+        <div class="file-strip"><span id="ifc-name">Sin modelo</span><span id="ifc-count">—</span></div>
+        <div class="canvas-area" id="model-area">
+          <div id="model-canvas" class="model-canvas" aria-label="Visor de modelo IFC"></div>
+          <aside id="filter-drawer" class="filter-drawer" aria-label="Filtros BIM" hidden>
+            <div class="filter-drawer-head">
+              <div>
+                <strong>Filtros BIM</strong>
+                <span id="filter-summary" class="filter-summary">0 / 0 visibles</span>
+              </div>
+              <button id="close-filters" class="icon-btn" type="button" aria-label="Cerrar filtros">✕</button>
+            </div>
+
+            <div class="filter-body">
+              <div class="filter-section">
+                <input id="filter-search" class="filter-input" type="search" placeholder="Buscar nombre, tipo, GlobalId o propiedad…" />
+                <div class="filter-btn-row">
+                  <button id="btn-isolate" class="mini-btn" type="button" disabled>Aislar sel.</button>
+                  <button id="btn-hide" class="mini-btn" type="button" disabled>Ocultar sel.</button>
+                  <button id="btn-show-all" class="mini-btn" type="button">Mostrar todo</button>
+                  <button id="btn-clear-filters" class="mini-btn mini-btn-warn" type="button">Limpiar</button>
+                </div>
+              </div>
+
+              <div class="filter-section">
+                <label class="filter-label" for="colorize-select">Colorize por propiedad</label>
+                <select id="colorize-select" class="filter-select">
+                  <option value="">Sin colorizar</option>
+                </select>
+                <ul id="colorize-legend" class="color-legend" hidden></ul>
+              </div>
+
+              <div class="filter-section">
+                <span class="filter-label">Filtro avanzado (propiedades)</span>
+                <div class="adv-row">
+                  <select id="adv-field" class="filter-select"></select>
+                  <select id="adv-value" class="filter-select"></select>
+                  <button id="adv-add" class="mini-btn mini-btn-primary" type="button">+</button>
+                </div>
+                <div id="active-rules" class="chip-list"></div>
+              </div>
+
+              <details class="filter-section" open>
+                <summary class="filter-label">Categoría (Tipo IFC)</summary>
+                <div id="filter-types" class="check-list"></div>
+              </details>
+
+              <details class="filter-section">
+                <summary class="filter-label">Nivel / Piso</summary>
+                <div id="filter-storeys" class="check-list"></div>
+              </details>
+
+              <details class="filter-section">
+                <summary class="filter-label">Filtros guardados</summary>
+                <div class="adv-row">
+                  <input id="save-filter-name" class="filter-input" type="text" placeholder="Nombre del filtro…" />
+                  <button id="save-filter-btn" class="mini-btn mini-btn-primary" type="button">Guardar</button>
+                </div>
+                <ul id="saved-filters-list" class="saved-list"></ul>
+              </details>
+            </div>
+          </aside>
+          <div id="model-empty" class="empty-state">
+            <span class="empty-symbol" aria-hidden="true">◇</span>
+            <h3>Abre un modelo IFC</h3>
+            <p>Podrás recorrerlo, seleccionar elementos y consultar su identificación.</p>
+          </div>
+          <p id="ifc-status" class="status" role="status" aria-live="polite"></p>
+        </div>
+        <footer class="pane-footer"><span id="model-hint">Arrastrar para orbitar · Shift + arrastrar para mirar 360° · clic para seleccionar</span></footer>
+      </section>
+
+      <section class="pane plan-pane" aria-labelledby="plan-title">
+        <header class="pane-head">
+          <div>
+            <span class="pane-index">02 / PLANO</span>
+            <h2 id="plan-title">Plano 2D</h2>
+          </div>
+          <label class="file-button" for="plan-file">Abrir plano</label>
+          <input id="plan-file" class="visually-hidden" type="file" accept=".pdf,.dwg,.dxf,application/pdf" />
+        </header>
+        <div class="file-strip"><span id="plan-name">Sin plano</span><span id="plan-meta">PDF · DWG · DXF</span></div>
+        <div class="plan-area" id="plan-area">
+          <div id="plan-empty" class="empty-state">
+            <span class="empty-symbol plan-symbol" aria-hidden="true">▱</span>
+            <h3>Abre un plano</h3>
+            <p>Revisa páginas, detalles y notas del plano junto al modelo.</p>
+          </div>
+          <canvas id="pdf-canvas" aria-label="Página del plano PDF"></canvas>
+          <div id="cad-canvas" aria-label="Visor de plano CAD"></div>
+          <p id="plan-status" class="status" role="status" aria-live="polite"></p>
+        </div>
+        <footer id="pdf-controls" class="pane-footer plan-controls">
+          <button id="prev-page" type="button" disabled aria-label="Página anterior">←</button>
+          <span id="page-indicator">— / —</span>
+          <button id="next-page" type="button" disabled aria-label="Página siguiente">→</button>
+          <span class="control-divider" aria-hidden="true"></span>
+          <button id="zoom-out" type="button" disabled aria-label="Alejar plano">−</button>
+          <span id="zoom-indicator">100%</span>
+          <button id="zoom-in" type="button" disabled aria-label="Acercar plano">+</button>
+        </footer>
+        <footer id="cad-hint" class="pane-footer" hidden>Arrastrar para mover · rueda para acercar</footer>
+      </section>
+    </main>
+
+    <aside class="inspector" aria-labelledby="inspector-title">
+      <div class="inspector-main">
+        <div>
+          <span class="pane-index">SELECCIÓN</span>
+          <h2 id="inspector-title">Elemento</h2>
+          <div id="selection-actions" class="selection-actions" hidden>
+            <button id="sel-isolate" class="mini-btn" type="button">Aislar</button>
+            <button id="sel-hide" class="mini-btn" type="button">Ocultar</button>
+            <button id="sel-filter-type" class="mini-btn" type="button">Filtrar tipo</button>
+            <button id="sel-filter-storey" class="mini-btn" type="button">Filtrar nivel</button>
+          </div>
+        </div>
+        <dl id="element-details" class="details"><div><dt>Estado</dt><dd>Selecciona un objeto del modelo</dd></div></dl>
+      </div>
+      <div id="element-properties" class="element-properties" hidden></div>
+    </aside>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
