@@ -28,6 +28,7 @@
           <div class="model-actions">
             <button id="toggle-filters" class="mode-button" type="button" aria-expanded="false" disabled>Filtros</button>
             <button id="copy-view-link" class="mode-button" type="button" title="Copiar enlace con filtros y colorize (Ctrl+L)" disabled>Copiar vista</button>
+            <button id="toggle-incidencias" class="mode-button" type="button" aria-expanded="false" disabled>Incidencias</button>
             <button id="look-mode" class="mode-button" type="button" aria-pressed="false" disabled>Mirar 360°</button>
             <label class="file-button" for="ifc-file">Abrir IFC</label>
             <input id="ifc-file" class="visually-hidden" type="file" accept=".ifc" />
@@ -94,6 +95,92 @@
               </details>
             </div>
           </aside>
+          <aside id="incidencias-drawer" class="filter-drawer incidencia-drawer" aria-label="Incidencias" hidden>
+            <div class="filter-drawer-head">
+              <div>
+                <strong>Incidencias</strong>
+                <span id="incidencias-summary" class="filter-summary">0 incidencias</span>
+              </div>
+              <button id="close-incidencias" class="icon-btn" type="button" aria-label="Cerrar incidencias">✕</button>
+            </div>
+
+            <div class="incid-session">
+              <label class="filter-label" for="incid-rol">Actuar como</label>
+              <select id="incid-rol" class="filter-select">
+                <option value="revisor">Revisor (coordinación)</option>
+                <option value="responsable">Responsable (ejecución)</option>
+              </select>
+              <label class="filter-label" for="incid-autor">Tu nombre</label>
+              <input id="incid-autor" class="filter-input" type="text" value="Usuario local" />
+            </div>
+
+            <!-- Vista: lista -->
+            <div id="incid-view-list" class="filter-body">
+              <div class="filter-section">
+                <div class="adv-row">
+                  <button id="incid-new" class="mini-btn mini-btn-primary" type="button" disabled>+ Nueva desde selección</button>
+                </div>
+                <input id="incid-search" class="filter-input" type="search" placeholder="Buscar código, título o elemento…" />
+                <div class="adv-row">
+                  <select id="incid-f-estado" class="filter-select" aria-label="Filtrar por estado">
+                    <option value="">Todos los estados</option>
+                    <option value="abierta">Abierta</option>
+                    <option value="asignada">Asignada</option>
+                    <option value="lista_revision">Lista para revisión</option>
+                    <option value="cerrada">Cerrada</option>
+                  </select>
+                  <select id="incid-f-disciplina" class="filter-select" aria-label="Filtrar por tipo"></select>
+                </div>
+                <div class="adv-row">
+                  <select id="incid-f-responsable" class="filter-select" aria-label="Filtrar por responsable"></select>
+                  <select id="incid-f-nivel" class="filter-select" aria-label="Filtrar por nivel"></select>
+                </div>
+                <div class="adv-row">
+                  <button id="incid-export" class="mini-btn" type="button">Exportar CSV</button>
+                </div>
+              </div>
+              <ul id="incid-list" class="incid-list"></ul>
+            </div>
+
+            <!-- Vista: formulario de nueva incidencia -->
+            <div id="incid-view-form" class="filter-body" hidden>
+              <div class="filter-section">
+                <span class="filter-label">Elemento</span>
+                <p id="form-elemento" class="incid-muted">Sin elemento seleccionado</p>
+                <p class="incid-muted">Se guardará la vista actual de la cámara como punto de vista.</p>
+              </div>
+              <div class="filter-section">
+                <label class="filter-label" for="form-titulo">Título *</label>
+                <input id="form-titulo" class="filter-input" type="text" maxlength="120" placeholder="Ej.: Muro sin revestir en eje B" />
+                <label class="filter-label" for="form-descripcion">Descripción</label>
+                <textarea id="form-descripcion" class="filter-input" rows="3" placeholder="Qué falta o qué está mal"></textarea>
+                <div class="adv-row">
+                  <select id="form-disciplina" class="filter-select" aria-label="Tipo de incidencia"></select>
+                  <select id="form-prioridad" class="filter-select" aria-label="Prioridad">
+                    <option value="media">Prioridad media</option>
+                    <option value="alta">Prioridad alta</option>
+                    <option value="baja">Prioridad baja</option>
+                  </select>
+                </div>
+                <label class="filter-label" for="form-responsable">Responsable</label>
+                <input id="form-responsable" class="filter-input" type="text" list="responsables-list" placeholder="Nombre de quien corrige" />
+                <datalist id="responsables-list"></datalist>
+                <label class="filter-label" for="form-plazo">Plazo</label>
+                <input id="form-plazo" class="filter-input" type="date" />
+              </div>
+              <p id="form-error" class="incid-error" role="alert" hidden></p>
+              <div class="adv-row">
+                <button id="form-save" class="mini-btn mini-btn-primary" type="button">Crear incidencia</button>
+                <button id="form-cancel" class="mini-btn" type="button">Cancelar</button>
+              </div>
+            </div>
+
+            <!-- Vista: detalle -->
+            <div id="incid-view-detail" class="filter-body" hidden>
+              <button id="detail-back" class="mini-btn" type="button">← Volver a la lista</button>
+              <div id="detail-content"></div>
+            </div>
+          </aside>
           <div id="model-empty" class="empty-state">
             <span class="empty-symbol" aria-hidden="true">◇</span>
             <h3>Abre un modelo IFC</h3>
@@ -147,7 +234,9 @@
             <button id="sel-hide" class="mini-btn" type="button">Ocultar</button>
             <button id="sel-filter-type" class="mini-btn" type="button">Filtrar tipo</button>
             <button id="sel-filter-storey" class="mini-btn" type="button">Filtrar nivel</button>
+            <button id="sel-crear-incidencia" class="mini-btn mini-btn-primary" type="button">Crear incidencia</button>
           </div>
+          <p id="sel-incidencias-info" class="incid-muted" hidden></p>
         </div>
         <dl id="element-details" class="details"><div><dt>Estado</dt><dd>Selecciona un objeto del modelo</dd></div></dl>
       </div>

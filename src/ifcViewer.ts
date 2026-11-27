@@ -38,6 +38,7 @@ export class IfcViewer {
   private readonly pointer = new THREE.Vector2();
   private readonly resizeObserver: ResizeObserver;
   private readonly elements = new Map<number, IfcElementInfo>();
+  private marked = new Set<number>();
   private readonly meshesByExpressId = new Map<number, THREE.Mesh[]>();
   private readonly originalColors = new WeakMap<THREE.Mesh, THREE.Color>();
   private selected: THREE.Mesh | null = null;
@@ -332,6 +333,66 @@ export class IfcViewer {
     return this.elements;
   }
 
+  /** expressId de un elemento a partir de su GlobalId (para reabrir incidencias en el mismo modelo). */
+  findExpressIdByGlobalId(globalId: string): number | null {
+    if (!globalId) return null;
+    for (const info of this.elements.values()) {
+      if (info.globalId === globalId) return info.expressId;
+    }
+    return null;
+  }
+
+  /** Marca con un tono ámbar los elementos que tienen incidencias abiertas. */
+  setMarkedIds(ids: Set<number>): void {
+    this.marked = ids;
+    for (const meshes of this.meshesByExpressId.values()) {
+      for (const mesh of meshes) {
+        this.refreshEmissive(mesh, mesh === this.selected);
+      }
+    }
+    this.render();
+  }
+
+  private refreshEmissive(mesh: THREE.Mesh, selected: boolean): void {
+    const expressId = mesh.userData.expressId as number;
+    const material = mesh.material as THREE.MeshStandardMaterial;
+    if (selected) material.emissive.setHex(0x1b777f);
+    else if (this.marked.has(expressId)) material.emissive.setHex(0x6b3a12);
+    else material.emissive.setHex(0);
+  }
+
+  /** Posición de cámara y objetivo de órbita, para guardar el punto de vista de una incidencia. */
+  getViewpoint(): { position: [number, number, number]; target: [number, number, number] } {
+    const p = this.camera.position;
+    const t = this.controls.target;
+    return { position: [p.x, p.y, p.z], target: [t.x, t.y, t.z] };
+  }
+
+  setViewpoint(view: { position: [number, number, number]; target: [number, number, number] }): void {
+    this.camera.position.set(...view.position);
+    this.controls.target.set(...view.target);
+    this.camera.lookAt(this.controls.target);
+    this.controls.update();
+    this.render();
+  }
+
+  /** Centra la órbita en el elemento manteniendo la dirección de la cámara. */
+  focusExpressId(expressId: number): void {
+    const meshes = this.meshesByExpressId.get(expressId) ?? [];
+    if (meshes.length === 0) return;
+    const box = new THREE.Box3();
+    for (const mesh of meshes) box.expandByObject(mesh);
+    const center = box.getCenter(new THREE.Vector3());
+    const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 0.5);
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const distance = Math.max(radius * 4, 2);
+    offset.setLength(distance);
+    this.controls.target.copy(center);
+    this.camera.position.copy(center).add(offset);
+    this.controls.update();
+    this.render();
+  }
+
   getSelectedExpressId(): number | null {
     return this.selected ? (this.selected.userData.expressId as number) : null;
   }
@@ -357,7 +418,7 @@ export class IfcViewer {
       }
     }
     if (this.selected && !this.selected.visible) {
-      (this.selected.material as THREE.MeshStandardMaterial).emissive.setHex(0);
+      this.refreshEmissive(this.selected, false);
       this.selected = null;
       this.onSelect(null);
     }
@@ -391,17 +452,27 @@ export class IfcViewer {
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const visibleMeshes = this.model.children.filter((c) => c.visible);
     const hit = this.raycaster.intersectObjects(visibleMeshes)[0];
-    if (this.selected) {
-      (this.selected.material as THREE.MeshStandardMaterial).emissive.setHex(0);
-    }
-    this.selected = hit?.object as THREE.Mesh | null;
-    if (!this.selected) {
+    this.selectMesh((hit?.object as THREE.Mesh | null) ?? null);
+  }
+
+  /** Selecciona un elemento por expressId y avisa al inspector. Devuelve false si no está visible. */
+  selectByExpressId(expressId: number): boolean {
+    const mesh = (this.meshesByExpressId.get(expressId) ?? []).find((m) => m.visible) ?? null;
+    if (!mesh) return false;
+    this.selectMesh(mesh);
+    return true;
+  }
+
+  private selectMesh(mesh: THREE.Mesh | null): void {
+    if (this.selected) this.refreshEmissive(this.selected, false);
+    this.selected = mesh;
+    if (!mesh) {
       this.onSelect(null);
       this.render();
       return;
     }
-    (this.selected.material as THREE.MeshStandardMaterial).emissive.setHex(0x1b777f);
-    const expressId = this.selected.userData.expressId as number;
+    this.refreshEmissive(mesh, true);
+    const expressId = mesh.userData.expressId as number;
     const info = this.elements.get(expressId);
     if (info) {
       this.onSelect({
@@ -412,13 +483,15 @@ export class IfcViewer {
         storey: info.storey,
         properties: info.properties,
       });
-    } else {
-      const line = this.api.GetLine(this.modelId, expressId);
+    } else if (this.api && this.modelId !== null) {
+      const api = this.api;
+      const modelId = this.modelId;
+      const line = api.GetLine(modelId, expressId);
       this.onSelect({
         expressId,
-        globalId: String(this.api.GetGuidFromExpressId(this.modelId, expressId) ?? ''),
+        globalId: String(api.GetGuidFromExpressId(modelId, expressId) ?? ''),
         name: String(line?.Name?.value ?? 'Sin nombre'),
-        type: String(this.api.GetNameFromTypeCode(line?.type) ?? 'Elemento IFC'),
+        type: String(api.GetNameFromTypeCode(line?.type) ?? 'Elemento IFC'),
         storey: 'Sin nivel',
         properties: [],
       });

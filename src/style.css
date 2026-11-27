@@ -252,6 +252,82 @@
 }
 .saved-list li button.saved-apply:hover { text-decoration: underline; }
 
+/* Panel de incidencias (a la derecha del modelo) */
+/* El atributo hidden debe ganar sobre display:flex de .filter-body */
+.filter-body[hidden] { display: none; }
+.incidencia-drawer { left: auto; right: 10px; width: min(330px, calc(100% - 20px)); }
+.incid-session {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #dde6e3;
+  background: #f0f5f2;
+}
+.incid-muted { margin: 0; font-size: 11px; color: #5b747a; line-height: 1.4; }
+.incid-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.incid-item {
+  background: #fff;
+  border: 1px solid #d4e0dc;
+  border-left: 4px solid var(--estado-color, #8aa6a4);
+  border-radius: 8px;
+  padding: 7px 9px;
+  cursor: pointer;
+}
+.incid-item:hover { background: #f4f9f6; }
+.incid-item-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #5b747a;
+  text-transform: uppercase;
+}
+.incid-item-title { font-size: 12px; font-weight: 650; color: #162a33; margin: 3px 0; }
+.incid-item-meta { font-size: 11px; color: #5b747a; }
+.incid-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e5eeeb;
+  color: #2d4f57;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.incid-badge-warn { background: #f8ece3; color: #7b3e11; }
+.incid-detail-title { font-size: 14px; margin: 8px 0 4px; color: #142630; }
+.incid-meta-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  font-size: 11px;
+  margin: 8px 0;
+}
+.incid-meta-grid dt { color: #5b747a; font-weight: 700; }
+.incid-meta-grid dd { margin: 0; overflow-wrap: anywhere; }
+.incid-actions { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+.incid-history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.incid-history li {
+  font-size: 11px;
+  border-left: 2px solid #b8c8c4;
+  padding: 2px 0 2px 8px;
+}
+.incid-history time { color: #5b747a; display: block; font-size: 10px; }
+.incid-error { color: #8a2d12; font-size: 11px; margin: 4px 0 0; }
+.filter-input textarea,
+textarea.filter-input { resize: vertical; font-family: inherit; }
+
 /* Inspector ampliado con acciones y propiedades BIM */
 .inspector {
   flex-direction: column;
