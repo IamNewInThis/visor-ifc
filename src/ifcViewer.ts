@@ -49,6 +49,16 @@ export class IfcViewer {
   private lookYaw = 0;
   private lookPitch = 0;
   private lookDistance = 1;
+  // Planta ortográfica por nivel (calibración tipo "Map to 3D" de Dalux)
+  private readonly planCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100000);
+  private readonly planControls: OrbitControls;
+  private planHalfHeight = 10;
+  private planMode: {
+    storey: string;
+    levelY: number;
+    savedVisibility: Map<THREE.Object3D, boolean>;
+    savedView: { position: [number, number, number]; target: [number, number, number] };
+  } | null = null;
 
   constructor(
     private readonly container: HTMLElement,
@@ -67,11 +77,31 @@ export class IfcViewer {
     this.scene.add(sun);
     this.camera.position.set(10, 10, 10);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.screenSpacePanning = true;
+    this.controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.PAN,
+    };
     this.controls.addEventListener('change', () => this.render());
+    // Planta: solo pan y zoom, sin rotación (vista cenital)
+    this.planControls = new OrbitControls(this.planCamera, this.renderer.domElement);
+    this.planControls.enableRotate = false;
+    this.planControls.screenSpacePanning = true;
+    this.planControls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+    this.planControls.enabled = false;
+    this.planControls.addEventListener('change', () => this.render());
+    // Evita autoscroll nativo del navegador al mantener presionada la rueda del ratón
+    this.renderer.domElement.addEventListener('mousedown', (event) => {
+      if (event.button === 1) event.preventDefault();
+    });
+    this.renderer.domElement.addEventListener('auxclick', (event) => {
+      if (event.button === 1) event.preventDefault();
+    });
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.container);
     this.renderer.domElement.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || !event.shiftKey || this.lookMode || this.modelId === null) return;
+      if (event.button !== 0 || !event.shiftKey || this.lookMode || this.modelId === null || this.planMode) return;
       // OrbitControls treats Shift + drag as pan. Capture this gesture first.
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -362,6 +392,109 @@ export class IfcViewer {
   }
 
   /** Posición de cámara y objetivo de órbita, para guardar el punto de vista de una incidencia. */
+  private onCameraMove:
+    | ((pos: { x: number; y: number; z: number }, dir: { x: number; y: number; z: number }) => void)
+    | null = null;
+  private pickPointHandler: ((pt: { x: number; y: number; z: number }) => void) | null = null;
+
+  setOnCameraMove(
+    cb: ((pos: { x: number; y: number; z: number }, dir: { x: number; y: number; z: number }) => void) | null,
+  ): void {
+    this.onCameraMove = cb;
+  }
+
+  setPickPointMode(cb: ((pt: { x: number; y: number; z: number }) => void) | null): void {
+    this.pickPointHandler = cb;
+    this.renderer.domElement.style.cursor = cb ? 'crosshair' : '';
+  }
+
+  /** Niveles (plantas) disponibles en el modelo, ordenados. */
+  getStoreys(): string[] {
+    const set = new Set<string>();
+    for (const info of this.elements.values()) set.add(info.storey);
+    return [...set].sort((a, b) => a.localeCompare(b, 'es'));
+  }
+
+  isLevelPlanActive(): boolean {
+    return this.planMode !== null;
+  }
+
+  /**
+   * Cambia a una planta ortográfica cenital del nivel: solo se ven los elementos de ese nivel.
+   * Devuelve la altura base del nivel (min Y de sus elementos) o null si no hay geometría.
+   */
+  enterLevelPlan(storey: string): { levelY: number } | null {
+    if (this.modelId === null) return null;
+    const ids = [...this.elements.values()].filter((e) => e.storey === storey).map((e) => e.expressId);
+    const meshes = ids.flatMap((id) => this.meshesByExpressId.get(id) ?? []);
+    if (meshes.length === 0) return null;
+
+    const box = new THREE.Box3();
+    for (const mesh of meshes) box.expandByObject(mesh);
+    if (box.isEmpty()) return null;
+
+    // Conservar la visibilidad original (filtros) y la vista 3D para restaurarlas al salir
+    const savedVisibility = this.planMode?.savedVisibility ?? new Map<THREE.Object3D, boolean>(
+      this.model.children.map((child) => [child, child.visible]),
+    );
+    const savedView = this.planMode?.savedView ?? this.getViewpoint();
+
+    const storeyMeshes = new Set<THREE.Object3D>(meshes);
+    for (const child of this.model.children) child.visible = storeyMeshes.has(child);
+
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    this.planHalfHeight = (Math.max(size.x, size.z) / 2) * 1.12 + 0.5;
+    this.planCamera.near = 0.1;
+    this.planCamera.far = size.y + 1000;
+    this.planCamera.zoom = 1;
+    this.planCamera.up.set(0, 0, -1);
+    this.planCamera.position.set(center.x, box.max.y + 100, center.z);
+    this.planCamera.lookAt(center.x, box.min.y, center.z);
+    this.applyPlanFrustum(Math.max(this.container.clientWidth, 1) / Math.max(this.container.clientHeight, 1));
+
+    this.planMode = { storey, levelY: box.min.y, savedVisibility, savedView };
+    this.controls.enabled = false;
+    this.planControls.enabled = true;
+    this.planControls.target.set(center.x, box.min.y, center.z);
+    this.planControls.update();
+    this.render();
+    return { levelY: box.min.y };
+  }
+
+  /** Sale de la planta: restaura visibilidad (filtros) y la vista 3D previa. */
+  exitLevelPlan(): void {
+    if (!this.planMode) return;
+    const { savedVisibility, savedView } = this.planMode;
+    for (const [object, visible] of savedVisibility) object.visible = visible;
+    this.planMode = null;
+    this.planControls.enabled = false;
+    this.controls.enabled = true;
+    this.setViewpoint(savedView);
+  }
+
+  getCameraPose(): { pos: { x: number; y: number; z: number }; dir: { x: number; y: number; z: number } } {
+    const dir = new THREE.Vector3();
+    this.camera.getWorldDirection(dir);
+    return {
+      pos: { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
+      dir: { x: dir.x, y: dir.y, z: dir.z },
+    };
+  }
+
+  teleportTo(pos: { x: number; y: number; z: number }): void {
+    const dir = new THREE.Vector3();
+    this.camera.getWorldDirection(dir);
+    dir.y = 0;
+    if (dir.lengthSq() < 1e-4) dir.set(0, 0, -1);
+    dir.normalize();
+    this.camera.position.set(pos.x, pos.y, pos.z);
+    this.controls.target.set(pos.x + dir.x * 2, pos.y, pos.z + dir.z * 2);
+    this.camera.lookAt(this.controls.target);
+    this.controls.update();
+    this.render();
+  }
+
   getViewpoint(): { position: [number, number, number]; target: [number, number, number] } {
     const p = this.camera.position;
     const t = this.controls.target;
@@ -449,9 +582,13 @@ export class IfcViewer {
       ((event.clientX - rect.left) / rect.width) * 2 - 1,
       -((event.clientY - rect.top) / rect.height) * 2 + 1,
     );
-    this.raycaster.setFromCamera(this.pointer, this.camera);
+    this.raycaster.setFromCamera(this.pointer, this.activeCamera());
     const visibleMeshes = this.model.children.filter((c) => c.visible);
     const hit = this.raycaster.intersectObjects(visibleMeshes)[0];
+    if (this.pickPointHandler) {
+      if (hit) this.pickPointHandler({ x: hit.point.x, y: hit.point.y, z: hit.point.z });
+      return;
+    }
     this.selectMesh((hit?.object as THREE.Mesh | null) ?? null);
   }
 
@@ -504,15 +641,36 @@ export class IfcViewer {
     const height = Math.max(this.container.clientHeight, 1);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.applyPlanFrustum(width / height);
     this.renderer.setSize(width, height);
     this.render();
   }
 
+  private activeCamera(): THREE.Camera {
+    return this.planMode ? this.planCamera : this.camera;
+  }
+
+  private applyPlanFrustum(aspect: number): void {
+    const h = this.planHalfHeight;
+    this.planCamera.left = -h * aspect;
+    this.planCamera.right = h * aspect;
+    this.planCamera.top = h;
+    this.planCamera.bottom = -h;
+    this.planCamera.updateProjectionMatrix();
+  }
+
   private render(): void {
-    this.renderer.render(this.scene, this.camera);
+    this.renderer.render(this.scene, this.activeCamera());
+    if (this.onCameraMove && !this.planMode) {
+      const pose = this.getCameraPose();
+      this.onCameraMove(pose.pos, pose.dir);
+    }
   }
 
   private clear(): void {
+    this.planMode = null;
+    this.planControls.enabled = false;
+    this.controls.enabled = true;
     this.onSelect(null);
     this.selected = null;
     this.elements.clear();

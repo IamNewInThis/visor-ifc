@@ -83,6 +83,7 @@ export interface DocumentRevisionInfo {
   filename: string;
   sizeBytes: number;
   sha256: string;
+  metadata?: { calibration?: unknown };
   createdAt: string;
 }
 
@@ -293,10 +294,15 @@ export const api = {
   deletePlanLevel: (projectId: string, id: string) =>
     request<PlanCatalog>(`/api/projects/${projectId}/plan-catalog/levels/${id}`, { method: 'DELETE' }),
 
+  deleteDocument: (projectId: string, documentId: string) =>
+    request<{ ok: boolean; deletedRevisions: number; filesRemoved: number }>(
+      `/api/projects/${projectId}/documents/${documentId}`,
+      { method: 'DELETE' },
+    ),
   updateDocument: (
     projectId: string,
     documentId: string,
-    payload: { title?: string; discipline?: string; storey?: string },
+    payload: { title?: string; discipline?: string; storey?: string; calibration?: unknown },
   ) =>
     request<{ document: ProjectDocument }>(`/api/projects/${projectId}/documents/${documentId}`, {
       method: 'PATCH',

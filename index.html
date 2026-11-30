@@ -247,6 +247,7 @@
             <h2 id="plan-title">Plano 2D</h2>
           </div>
           <div class="model-actions">
+            <button id="calibrate-plan-btn" class="mode-button" type="button" disabled title="Vincular este plano 2D con el modelo 3D (2 puntos)">Calibrar 3D</button>
             <button id="toggle-plans-drawer" class="mode-button" type="button" aria-expanded="false">Carpetas</button>
             <label class="file-button" for="plan-file" id="upload-plan-label">Subir planos</label>
             <input id="plan-file" class="visually-hidden" type="file" accept=".pdf,.dwg,.dxf,application/pdf" multiple />
@@ -260,6 +261,19 @@
           <span id="plan-meta">PDF · DWG · DXF</span>
         </div>
         <div class="plan-area" id="plan-area">
+          <div id="calib-banner" class="calib-banner" hidden>
+            <div class="calib-banner-main">
+              <span id="calib-banner-text">Paso 1/5</span>
+              <select id="calib-storey" class="calib-select" aria-label="Nivel a calibrar"></select>
+            </div>
+            <div class="calib-banner-actions">
+              <button id="calib-clear-btn" class="mini-btn" type="button" hidden>Quitar</button>
+              <button id="calib-retry-btn" class="mini-btn" type="button" hidden>Repetir C</button>
+              <button id="calib-skip-btn" class="mini-btn" type="button" hidden>Guardar sin verificar</button>
+              <button id="calib-save-btn" class="mini-btn mini-btn-primary" type="button" hidden>Guardar</button>
+              <button id="calib-cancel-btn" class="mini-btn" type="button">Cancelar</button>
+            </div>
+          </div>
           <aside id="plans-drawer" class="plans-drawer" aria-label="Carpetas y niveles de planos" hidden>
             <div class="plans-drawer-head">
               <div class="plans-tabs" role="tablist" aria-label="Agrupar planos">
@@ -373,6 +387,7 @@
           <select id="pe-discipline" class="filter-select"></select>
           <p id="pe-error" class="incid-error" role="alert" hidden></p>
           <button id="pe-save" class="file-button auth-submit" type="submit">Guardar</button>
+          <button id="pe-delete" class="file-button pe-delete" type="button" hidden>Eliminar plano</button>
         </form>
       </div>
     </div>

@@ -28,6 +28,18 @@ export function saveBufferToStorage(projectId: string, originalFilename: string,
   return { storageKey, sizeBytes: buffer.byteLength, sha256 };
 }
 
+/** Elimina un archivo del storage. Devuelve true si existía y se borró. */
+export function deleteStoredFile(storageKey: string): boolean {
+  const resolved = resolveStoragePath(storageKey);
+  if (!resolved) return false;
+  try {
+    fs.unlinkSync(resolved);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveStoragePath(storageKey: string): string | null {
   const resolved = path.resolve(UPLOADS_ROOT, storageKey);
   if (!resolved.startsWith(UPLOADS_ROOT + path.sep)) return null;

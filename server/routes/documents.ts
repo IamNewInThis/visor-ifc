@@ -8,7 +8,7 @@ import { documentRevisions, documents } from '../db/schema';
 import { requireAuth } from '../lib/auth';
 import { requireProjectAccess } from '../lib/permissions';
 import { validatePlanPlacement } from '../lib/planCatalog';
-import { resolveStoragePath, saveBufferToStorage } from '../lib/storage';
+import { deleteStoredFile, resolveStoragePath, saveBufferToStorage } from '../lib/storage';
 
 const FORMAT_MAP: Record<string, { kind: 'model_ifc' | 'plan_2d'; format: 'ifc' | 'pdf' | 'dwg' | 'dxf'; mime: string }> = {
   '.ifc': { kind: 'model_ifc', format: 'ifc', mime: 'application/octet-stream' },
@@ -50,15 +50,24 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
     return {
       documents: docs.map((d) => ({
         ...d,
-        revisions: (revsByDoc.get(d.id) ?? []).map((r) => ({
-          id: r.id,
-          revisionNumber: r.revisionNumber,
-          label: r.label,
-          filename: r.filename,
-          sizeBytes: r.sizeBytes,
-          sha256: r.sha256,
-          createdAt: r.createdAt,
-        })),
+        revisions: (revsByDoc.get(d.id) ?? []).map((r) => {
+          let metadata: Record<string, unknown> = {};
+          try {
+            metadata = JSON.parse(r.metadataJson || '{}') as Record<string, unknown>;
+          } catch {
+            metadata = {};
+          }
+          return {
+            id: r.id,
+            revisionNumber: r.revisionNumber,
+            label: r.label,
+            filename: r.filename,
+            sizeBytes: r.sizeBytes,
+            sha256: r.sha256,
+            metadata,
+            createdAt: r.createdAt,
+          };
+        }),
       })),
     };
   });
@@ -191,7 +200,12 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
       .get();
     if (!current) return reply.code(404).send({ error: 'Documento no encontrado.' });
 
-    const body = (req.body ?? {}) as { title?: string; discipline?: string; storey?: string };
+    const body = (req.body ?? {}) as {
+      title?: string;
+      discipline?: string;
+      storey?: string;
+      calibration?: unknown;
+    };
     const title = body.title !== undefined ? body.title.trim() || current.title : current.title;
     const discipline =
       body.discipline !== undefined ? body.discipline.trim() || 'General' : current.discipline;
@@ -209,8 +223,70 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
       .where(eq(documents.id, documentId))
       .run();
 
+    // Guardar o limpiar calibración 2D ↔ 3D en metadata_json de la revisión actual
+    if (body.calibration !== undefined && current.currentRevisionId) {
+      const rev = db
+        .select()
+        .from(documentRevisions)
+        .where(eq(documentRevisions.id, current.currentRevisionId))
+        .get();
+      if (rev) {
+        let meta: Record<string, unknown> = {};
+        try {
+          meta = JSON.parse(rev.metadataJson || '{}') as Record<string, unknown>;
+        } catch {
+          meta = {};
+        }
+        if (body.calibration === null) delete meta.calibration;
+        else meta.calibration = body.calibration;
+        db.update(documentRevisions)
+          .set({ metadataJson: JSON.stringify(meta) })
+          .where(eq(documentRevisions.id, rev.id))
+          .run();
+      }
+    }
+
     const updated = db.select().from(documents).where(eq(documents.id, documentId)).get();
     return { document: updated };
+  });
+
+  // Eliminar un plano o modelo completo (todas sus revisiones y archivos). Solo administradores de obra.
+  // Las incidencias y filtros que lo referenciaban quedan sin vínculo (ON DELETE SET NULL).
+  app.delete('/api/projects/:projectId/documents/:documentId', async (req, reply) => {
+    const user = requireAuth(req, reply);
+    if (!user) return;
+    const { projectId, documentId } = req.params as { projectId: string; documentId: string };
+    const access = requireProjectAccess(user, projectId, reply);
+    if (!access) return;
+    if (!access.isAdmin) {
+      return reply.code(403).send({ error: 'Solo un administrador de la obra puede eliminar planos.' });
+    }
+
+    const current = db
+      .select()
+      .from(documents)
+      .where(and(eq(documents.id, documentId), eq(documents.projectId, projectId)))
+      .get();
+    if (!current) return reply.code(404).send({ error: 'Documento no encontrado.' });
+
+    const revs = db
+      .select({ storageKey: documentRevisions.storageKey })
+      .from(documentRevisions)
+      .where(eq(documentRevisions.documentId, documentId))
+      .all();
+
+    db.transaction((tx) => {
+      // Las revisiones se borran en cascada; las incidencias y filtros quedan sin vínculo
+      tx.delete(documents).where(eq(documents.id, documentId)).run();
+    });
+
+    // Después de confirmar la BDD, se eliminan los archivos del disco (best effort)
+    let filesRemoved = 0;
+    for (const rev of revs) {
+      if (deleteStoredFile(rev.storageKey)) filesRemoved += 1;
+    }
+
+    return { ok: true, deletedRevisions: revs.length, filesRemoved };
   });
 
   app.get('/api/projects/:projectId/revisions/:revisionId/file', async (req, reply) => {

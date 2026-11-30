@@ -2,6 +2,16 @@ import './style.css';
 import { IfcViewer, type IfcSelection } from './ifcViewer';
 import { PdfViewer } from './pdfViewer';
 import {
+  isValidCalibration,
+  planPointErrorMeters,
+  planToWorld,
+  precisionLabel,
+  worldToPlan,
+  type PlanCalibration,
+  type Point2D,
+  type Point3D,
+} from './planSync';
+import {
   FIELD_STOREY,
   FIELD_TYPE,
   computeColorMap,
@@ -72,7 +82,29 @@ type ViewMode = '3d' | '2d' | 'split';
 const viewModeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-view-mode]'));
 
 const togglePlansDrawerBtn = el<HTMLButtonElement>('toggle-plans-drawer');
+const calibratePlanBtn = el<HTMLButtonElement>('calibrate-plan-btn');
+const calibBanner = el<HTMLElement>('calib-banner');
+const calibBannerText = el<HTMLElement>('calib-banner-text');
+const calibClearBtn = el<HTMLButtonElement>('calib-clear-btn');
+const calibCancelBtn = el<HTMLButtonElement>('calib-cancel-btn');
 const plansDrawer = el<HTMLElement>('plans-drawer');
+
+let activePlanDocId: string | null = null;
+let activePlanCalibration: PlanCalibration | null = null;
+type CalibStep = 'A_2D' | 'A_3D' | 'B_2D' | 'B_3D' | 'C_2D' | 'C_3D' | 'CONFIRM';
+interface CalibDraft {
+  storey: string;
+  levelY: number;
+  p1_2d?: Point2D;
+  p1_3d?: Point3D;
+  p2_2d?: Point2D;
+  p2_3d?: Point3D;
+  c_2d?: Point2D;
+  c_3d?: Point3D;
+  precisionM?: number;
+}
+let calibStep: CalibStep | null = null;
+let calibDraft: CalibDraft | null = null;
 const closePlansDrawerBtn = el<HTMLButtonElement>('close-plans-drawer');
 const plansTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-plans-group]'));
 const plansSearch = el<HTMLInputElement>('plans-search');
@@ -98,6 +130,7 @@ const peTitle = el<HTMLElement>('pe-title');
 const peStorey = el<HTMLSelectElement>('pe-storey');
 const peDiscipline = el<HTMLSelectElement>('pe-discipline');
 const peError = el<HTMLElement>('pe-error');
+const peDelete = el<HTMLButtonElement>('pe-delete');
 let planEditDocId: string | null = null;
 const currentUserLabel = el<HTMLElement>('current-user-label');
 const logoutBtn = el<HTMLButtonElement>('logout-btn');
@@ -790,9 +823,34 @@ async function refreshProjectDocuments(projectId: string): Promise<void> {
   renderDocumentSelectors();
 }
 
+function disarmPlanDelete(): void {
+  peDelete.dataset.armed = '';
+  peDelete.textContent = 'Eliminar plano';
+}
+
+/** Deja el visor de planos vacío (p. ej. tras eliminar el plano activo). */
+function resetPlanViewer(): void {
+  if (calibStep) cancelCalibration();
+  activePlanDocId = null;
+  activePlanCalibration = null;
+  pdfCanvas.hidden = true;
+  cadCanvas.hidden = true;
+  pdfControls.hidden = true;
+  cadHint.hidden = true;
+  pdfViewer.setCameraMarker(null);
+  pdfViewer.setCalibrationPins([]);
+  planEmpty.hidden = false;
+  el('plan-name').textContent = '';
+  el('plan-meta').textContent = 'PDF · DWG · DXF';
+  savedPlanSelect.value = '';
+  updateCalibrationUi();
+}
+
 function openPlanEditModal(doc: ProjectDocument): void {
   if (!planCatalog) return;
   planEditDocId = doc.id;
+  disarmPlanDelete();
+  peDelete.hidden = !activeAccess?.isAdmin;
   peTitle.textContent = doc.title;
   fillPlanSelect(
     peStorey,
@@ -810,9 +868,39 @@ function openPlanEditModal(doc: ProjectDocument): void {
 
 closePlanEdit.addEventListener('click', () => {
   planEditModal.hidden = true;
+  disarmPlanDelete();
 });
 planEditModal.addEventListener('click', (e) => {
-  if (e.target === planEditModal) planEditModal.hidden = true;
+  if (e.target === planEditModal) {
+    planEditModal.hidden = true;
+    disarmPlanDelete();
+  }
+});
+
+// Eliminar plano: confirmación en dos pasos dentro del modal (sin diálogos nativos)
+peDelete.addEventListener('click', async () => {
+  if (!activeProjectId || !planEditDocId) return;
+  if (peDelete.dataset.armed !== '1') {
+    peDelete.dataset.armed = '1';
+    peDelete.textContent = 'Confirmar: eliminar definitivamente';
+    return;
+  }
+  const docId = planEditDocId;
+  peDelete.disabled = true;
+  peError.hidden = true;
+  try {
+    await api.deleteDocument(activeProjectId, docId);
+    planEditModal.hidden = true;
+    if (activePlanDocId === docId) resetPlanViewer();
+    await refreshProjectDocuments(activeProjectId);
+    flashStatus('Plano eliminado con sus revisiones.');
+  } catch (e) {
+    peError.textContent = e instanceof Error ? e.message : 'No se pudo eliminar el plano.';
+    peError.hidden = false;
+  } finally {
+    peDelete.disabled = false;
+    disarmPlanDelete();
+  }
 });
 planEditForm.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -1135,6 +1223,8 @@ async function loadIfcFileIntoViewer(file: File, revisionId: string | null, disp
     copyViewLinkBtn.disabled = false;
     incidenciasToggle.disabled = false;
     modelLoaded = true;
+    updateCalibrationUi();
+    syncCameraToPlan();
     currentFileName = file.name;
     currentDocumentRevisionId = revisionId;
     currentRevision = revisionId ?? `${file.name}|${file.size}|${file.lastModified}`;
@@ -1156,6 +1246,27 @@ async function loadIfcFileIntoViewer(file: File, revisionId: string | null, disp
   }
 }
 
+function resolveCalibrationForPlan(
+  doc: ProjectDocument,
+  rev?: ProjectDocument['revisions'][number],
+): { calibration: PlanCalibration | null; inheritedFrom?: string } {
+  const own = rev?.metadata?.calibration as PlanCalibration | undefined;
+  if (isValidCalibration(own)) return { calibration: own };
+
+  const targetStorey = doc.storey.trim().toLowerCase();
+  if (!targetStorey) return { calibration: null };
+
+  for (const other of projectDocuments) {
+    if (other.kind !== 'plan_2d' || other.id === doc.id) continue;
+    if (other.storey.trim().toLowerCase() !== targetStorey) continue;
+    for (const r of other.revisions) {
+      const cal = r.metadata?.calibration as PlanCalibration | undefined;
+      if (isValidCalibration(cal)) return { calibration: cal, inheritedFrom: other.title };
+    }
+  }
+  return { calibration: null };
+}
+
 async function openSavedPlan(doc: ProjectDocument, revisionId: string): Promise<void> {
   if (!activeProjectId) return;
   const rev = doc.revisions.find((r) => r.id === revisionId);
@@ -1164,6 +1275,11 @@ async function openSavedPlan(doc: ProjectDocument, revisionId: string): Promise<
   try {
     const file = await api.downloadRevisionFile(activeProjectId, rev.id, rev.filename);
     await loadPlanFileIntoViewer(file);
+    activePlanDocId = doc.id;
+    const { calibration } = resolveCalibrationForPlan(doc, rev);
+    activePlanCalibration = calibration;
+    updateCalibrationUi();
+    syncCameraToPlan();
   } catch (e) {
     planStatus.textContent = e instanceof Error ? e.message : 'No se pudo cargar el plano guardado.';
   }
@@ -2237,7 +2353,7 @@ planInput.addEventListener('change', async () => {
 
   const projectId = activeProjectId;
   const errors: string[] = [];
-  let lastUploaded: { file: File; revisionId: string; label: string } | null = null;
+  let lastUploaded: { file: File; documentId: string; revisionId: string; label: string } | null = null;
   let uploadedCount = 0;
 
   for (let i = 0; i < files.length; i += 1) {
@@ -2253,7 +2369,12 @@ planInput.addEventListener('change', async () => {
         storey: uploadPlanStorey.value.trim() || existing?.storey || '',
       });
       uploadedCount += 1;
-      lastUploaded = { file, revisionId: uploaded.revision.id, label: uploaded.revision.label };
+      lastUploaded = {
+        file,
+        documentId: uploaded.documentId,
+        revisionId: uploaded.revision.id,
+        label: uploaded.revision.label,
+      };
     } catch (error) {
       errors.push(`${file.name}: ${error instanceof Error ? error.message : 'error al subir'}`);
     }
@@ -2266,6 +2387,13 @@ planInput.addEventListener('change', async () => {
     if (lastUploaded) {
       savedPlanSelect.value = lastUploaded.revisionId;
       await loadPlanFileIntoViewer(lastUploaded.file);
+      // El plano recién subido queda activo y hereda la calibración del nivel si existe
+      activePlanDocId = lastUploaded.documentId;
+      const uploadedDoc = projectDocuments.find((d) => d.id === lastUploaded.documentId);
+      const uploadedRev = uploadedDoc?.revisions.find((r) => r.id === lastUploaded.revisionId);
+      activePlanCalibration = uploadedDoc ? resolveCalibrationForPlan(uploadedDoc, uploadedRev).calibration : null;
+      updateCalibrationUi();
+      syncCameraToPlan();
     }
   } catch (error) {
     errors.push(error instanceof Error ? error.message : 'No se pudo actualizar la lista de planos.');
@@ -2291,5 +2419,279 @@ prevPage.addEventListener('click', () => void pdfViewer.changePage(-1));
 nextPage.addEventListener('click', () => void pdfViewer.changePage(1));
 zoomOut.addEventListener('click', () => void pdfViewer.changeZoom(1 / 1.25));
 zoomIn.addEventListener('click', () => void pdfViewer.changeZoom(1.25));
+const zoomResetEl = el('zoom-indicator');
+zoomResetEl.title = 'Clic para ajustar el plano a la pantalla (100%)';
+zoomResetEl.style.cursor = 'pointer';
+zoomResetEl.addEventListener('click', () => void pdfViewer.resetZoom());
+
+// ---------- Sincronización 2D ↔ 3D (calibración sobre planta del nivel + verificación) ----------
+
+const calibSkipBtn = el<HTMLButtonElement>('calib-skip-btn');
+const calibSaveBtn = el<HTMLButtonElement>('calib-save-btn');
+const calibRetryBtn = el<HTMLButtonElement>('calib-retry-btn');
+const calibStoreySelect = el<HTMLSelectElement>('calib-storey');
+
+function updateCalibrationUi(): void {
+  const canEdit = Boolean(activeAccess && (activeAccess.isAdmin || activeAccess.permissions.canUploadDocuments));
+  const ready = Boolean(activePlanDocId && !pdfCanvas.hidden && modelLoaded);
+  calibratePlanBtn.disabled = !calibStep && (!ready || !canEdit);
+  const isCalibrated = Boolean(activePlanCalibration);
+  calibratePlanBtn.classList.toggle('is-active', isCalibrated || calibStep !== null);
+  if (calibStep) {
+    calibratePlanBtn.textContent = 'Cancelar calibración';
+    calibratePlanBtn.title = 'Salir de la calibración sin guardar';
+  } else {
+    calibratePlanBtn.textContent = isCalibrated ? 'Calibrado ✓' : 'Calibrar 3D';
+    calibratePlanBtn.title = isCalibrated
+      ? 'Plano vinculado al 3D (haz clic en el plano para moverte en el modelo). Clic para recalibrar.'
+      : 'Vincular este plano 2D con el modelo 3D (planta del nivel, 2 puntos + verificación)';
+  }
+}
+
+function syncCameraToPlan(): void {
+  // Durante la planta de calibración el cono no aplica (la cámara es cenital)
+  if (!activePlanCalibration || pdfCanvas.hidden || !modelLoaded || ifcViewer.isLevelPlanActive()) {
+    pdfViewer.setCameraMarker(null);
+    return;
+  }
+  const { pos, dir } = ifcViewer.getCameraPose();
+  const marker = worldToPlan(activePlanCalibration, pos, dir);
+  pdfViewer.setCameraMarker(marker);
+}
+
+function calibrationPins(): Array<{ label: string; u: number; v: number }> {
+  const pins: Array<{ label: string; u: number; v: number }> = [];
+  if (!calibDraft) return pins;
+  if (calibDraft.p1_2d) pins.push({ label: 'A', u: calibDraft.p1_2d.u, v: calibDraft.p1_2d.v });
+  if (calibDraft.p2_2d) pins.push({ label: 'B', u: calibDraft.p2_2d.u, v: calibDraft.p2_2d.v });
+  if (calibDraft.c_2d) pins.push({ label: 'C', u: calibDraft.c_2d.u, v: calibDraft.c_2d.v });
+  return pins;
+}
+
+function buildCalibration(d: CalibDraft, precisionM?: number): PlanCalibration | null {
+  if (!d.p1_2d || !d.p2_2d || !d.p1_3d || !d.p2_3d) return null;
+  const cal: PlanCalibration = {
+    p1_2d: d.p1_2d,
+    p2_2d: d.p2_2d,
+    p1_3d: d.p1_3d,
+    p2_3d: d.p2_3d,
+    aspectRatio: pdfViewer.getAspectRatio(),
+    levelY: d.levelY,
+    eyeOffsetY: 1.65,
+    ...(precisionM !== undefined ? { precisionM } : {}),
+  };
+  return isValidCalibration(cal) ? cal : null;
+}
+
+function updateCalibBanner(): void {
+  if (!calibStep || !calibDraft) {
+    calibBanner.hidden = true;
+    return;
+  }
+  const messages: Record<CalibStep, string> = {
+    A_2D: 'Paso 1/5 · Planta del nivel: haz clic en el punto A sobre el plano 2D',
+    A_3D: 'Paso 2/5 · Haz clic en el mismo punto A en la planta 3D',
+    B_2D: 'Paso 3/5 · Haz clic en el punto B sobre el plano 2D (lejos de A)',
+    B_3D: 'Paso 4/5 · Haz clic en el mismo punto B en la planta 3D',
+    C_2D: 'Paso 5/5 (opcional) · Marca un punto C de verificación en el plano',
+    C_3D: 'Verificación · Haz clic en el mismo punto C en la planta 3D',
+    CONFIRM: '',
+  };
+  if (calibStep === 'CONFIRM' && calibDraft.precisionM !== undefined) {
+    const cm = Math.round(calibDraft.precisionM * 100);
+    calibBannerText.textContent = `Precisión: ±${cm} cm (${precisionLabel(calibDraft.precisionM)})`;
+  } else {
+    calibBannerText.textContent = messages[calibStep];
+  }
+  calibStoreySelect.disabled = calibStep !== 'A_2D';
+  calibClearBtn.hidden = !(calibStep === 'A_2D' && activePlanCalibration);
+  calibSkipBtn.hidden = calibStep !== 'C_2D';
+  calibSaveBtn.hidden = calibStep !== 'CONFIRM';
+  calibRetryBtn.hidden = calibStep !== 'CONFIRM';
+  pdfViewer.setCalibrationPins(calibrationPins());
+  calibBanner.hidden = false;
+}
+
+function startCalibration(storey: string): boolean {
+  const res = ifcViewer.enterLevelPlan(storey);
+  if (!res) {
+    flashStatus(`El nivel «${storey}» no tiene geometría 3D para calibrar.`);
+    return false;
+  }
+  calibDraft = { storey, levelY: res.levelY };
+  calibStep = 'A_2D';
+  pdfViewer.setCameraMarker(null);
+  updateCalibBanner();
+  updateCalibrationUi();
+  return true;
+}
+
+function cancelCalibration(): void {
+  calibStep = null;
+  calibDraft = null;
+  ifcViewer.setPickPointMode(null);
+  ifcViewer.exitLevelPlan();
+  calibBanner.hidden = true;
+  pdfViewer.setCalibrationPins([]);
+  updateCalibrationUi();
+  syncCameraToPlan();
+}
+
+async function saveCalibration(precisionM?: number): Promise<void> {
+  if (!calibDraft || !activeProjectId || !activePlanDocId) return;
+  const calibration = buildCalibration(calibDraft, precisionM);
+  if (!calibration) {
+    flashStatus('La calibración quedó incompleta. Intenta de nuevo.');
+    cancelCalibration();
+    return;
+  }
+  try {
+    await api.updateDocument(activeProjectId, activePlanDocId, { calibration });
+    activePlanCalibration = calibration;
+    await refreshProjectDocuments(activeProjectId);
+    const msg =
+      precisionM !== undefined
+        ? `Plano calibrado (precisión ±${Math.round(precisionM * 100)} cm).`
+        : 'Plano calibrado sin verificación.';
+    cancelCalibration();
+    flashStatus(`${msg} Haz clic en el plano para ir a ese punto en el modelo 3D.`);
+  } catch (err) {
+    flashStatus(err instanceof Error ? err.message : 'No se pudo guardar la calibración.');
+    cancelCalibration();
+  }
+}
+
+function handleCalibrationPlanClick(u: number, v: number): void {
+  const d = calibDraft;
+  if (!d) return;
+
+  if (calibStep === 'A_2D') {
+    d.p1_2d = { u, v };
+    calibStep = 'A_3D';
+    updateCalibBanner();
+    ifcViewer.setPickPointMode((pt) => {
+      d.p1_3d = pt;
+      ifcViewer.setPickPointMode(null);
+      calibStep = 'B_2D';
+      updateCalibBanner();
+    });
+    return;
+  }
+
+  if (calibStep === 'B_2D') {
+    const p1 = d.p1_2d;
+    if (!p1 || Math.hypot(u - p1.u, v - p1.v) < 0.002) {
+      flashStatus('El punto B debe estar separado del punto A en el plano.');
+      return;
+    }
+    d.p2_2d = { u, v };
+    calibStep = 'B_3D';
+    updateCalibBanner();
+    ifcViewer.setPickPointMode((pt) => {
+      // Si el punto 3D es inválido (p. ej. igual a A), se mantiene el paso y el modo de pick
+      if (!buildCalibration({ ...d, p2_3d: pt })) {
+        flashStatus('El punto B 3D coincide con A. Elige otro punto del modelo.');
+        return;
+      }
+      d.p2_3d = pt;
+      ifcViewer.setPickPointMode(null);
+      calibStep = 'C_2D';
+      updateCalibBanner();
+    });
+    return;
+  }
+
+  if (calibStep === 'C_2D') {
+    d.c_2d = { u, v };
+    calibStep = 'C_3D';
+    updateCalibBanner();
+    ifcViewer.setPickPointMode((pt) => {
+      d.c_3d = pt;
+      ifcViewer.setPickPointMode(null);
+      const cal = buildCalibration(d);
+      const err = cal && d.c_2d ? planPointErrorMeters(cal, d.c_2d, pt) : null;
+      d.precisionM = err ?? undefined;
+      calibStep = 'CONFIRM';
+      updateCalibBanner();
+    });
+  }
+}
+
+calibratePlanBtn.addEventListener('click', () => {
+  if (calibStep) {
+    cancelCalibration();
+    return;
+  }
+  if (!activePlanDocId || !modelLoaded) return;
+  const storeys = ifcViewer.getStoreys();
+  if (storeys.length === 0) {
+    flashStatus('El modelo no tiene niveles para calibrar.');
+    return;
+  }
+  setViewMode('split');
+  const docStorey = projectDocuments.find((d) => d.id === activePlanDocId)?.storey ?? '';
+  const preferred = storeys.includes(docStorey) ? docStorey : storeys[0];
+  calibStoreySelect.replaceChildren(
+    ...storeys.map((s) => {
+      const opt = document.createElement('option');
+      opt.value = s;
+      opt.textContent = s;
+      return opt;
+    }),
+  );
+  calibStoreySelect.value = preferred;
+  startCalibration(preferred);
+});
+
+calibStoreySelect.addEventListener('change', () => {
+  if (calibStep !== 'A_2D') return;
+  startCalibration(calibStoreySelect.value);
+});
+
+calibCancelBtn.addEventListener('click', cancelCalibration);
+
+calibClearBtn.addEventListener('click', async () => {
+  if (!activeProjectId || !activePlanDocId) return;
+  try {
+    await api.updateDocument(activeProjectId, activePlanDocId, { calibration: null });
+    activePlanCalibration = null;
+    await refreshProjectDocuments(activeProjectId);
+    cancelCalibration();
+    flashStatus('Calibración 2D ↔ 3D eliminada.');
+  } catch (e) {
+    flashStatus(e instanceof Error ? e.message : 'No se pudo quitar la calibración.');
+  }
+});
+
+calibSkipBtn.addEventListener('click', () => void saveCalibration(undefined));
+calibSaveBtn.addEventListener('click', () => void saveCalibration(calibDraft?.precisionM));
+calibRetryBtn.addEventListener('click', () => {
+  if (!calibDraft) return;
+  calibDraft.c_2d = undefined;
+  calibDraft.c_3d = undefined;
+  calibDraft.precisionM = undefined;
+  ifcViewer.setPickPointMode(null);
+  calibStep = 'C_2D';
+  updateCalibBanner();
+});
+
+ifcViewer.setOnCameraMove(() => {
+  syncCameraToPlan();
+});
+
+pdfViewer.setClickHandler((u, v) => {
+  if (calibStep) {
+    handleCalibrationPlanClick(u, v);
+    return;
+  }
+  // Teletransporte 2D → 3D con clic directo cuando el plano está calibrado
+  if (activePlanCalibration && modelLoaded) {
+    const world = planToWorld(activePlanCalibration, u, v);
+    if (world) {
+      ifcViewer.teleportTo(world);
+      syncCameraToPlan();
+    }
+  }
+});
 
 void bootstrap();
