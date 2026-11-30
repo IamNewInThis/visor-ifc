@@ -11,14 +11,48 @@
       <div class="identity">
         <span class="identity-mark" aria-hidden="true">I<span>·</span></span>
         <div>
-          <p class="eyebrow">Interhaus / exploración BIM</p>
+          <p class="eyebrow">Interhaus / coordinación BIM</p>
           <h1>Visor IFC</h1>
         </div>
       </div>
-      <span class="local-badge">Archivos locales · sin subir datos</span>
+
+      <div class="topbar-controls" id="topbar-controls" hidden>
+        <div class="project-switcher" id="project-switcher">
+          <button id="open-hub-btn" class="topbar-btn topbar-btn-ghost" type="button" title="Ver todas las obras">Obras</button>
+          <label class="visually-hidden" for="project-select">Obra activa</label>
+          <select id="project-select" class="topbar-select" aria-label="Obra activa"></select>
+          <div class="view-mode-switch" id="view-mode-switch" role="group" aria-label="Modo de vista">
+            <button type="button" class="view-mode-btn" data-view-mode="3d" aria-pressed="false">3D</button>
+            <button type="button" class="view-mode-btn" data-view-mode="2d" aria-pressed="false">Plano</button>
+            <button type="button" class="view-mode-btn is-active" data-view-mode="split" aria-pressed="true">Dividir</button>
+          </div>
+          <button id="open-settings-btn" class="topbar-btn" type="button">Ajustes</button>
+        </div>
+        <div class="user-pill">
+          <span id="current-user-label">Usuario</span>
+          <button id="logout-btn" class="topbar-btn topbar-btn-ghost" type="button">Salir</button>
+        </div>
+      </div>
     </header>
 
-    <main class="workspace">
+    <section id="projects-hub" class="projects-hub" aria-labelledby="hub-title" hidden>
+      <div class="hub-inner">
+        <header class="hub-head">
+          <div>
+            <span class="pane-index">INTERHAUS · OBRAS</span>
+            <h2 id="hub-title">Mis obras</h2>
+          </div>
+          <div class="hub-actions">
+            <input id="hub-search" class="filter-input hub-search" type="search" placeholder="Buscar por nombre o código…" />
+            <button id="hub-new-project-btn" class="file-button" type="button" hidden>+ Nueva obra</button>
+          </div>
+        </header>
+        <div id="hub-grid" class="hub-grid"></div>
+        <p id="hub-empty" class="incid-muted hub-empty" hidden>No hay obras que coincidan con tu búsqueda.</p>
+      </div>
+    </section>
+
+    <main class="workspace" id="workspace">
       <section class="pane model-pane" aria-labelledby="model-title">
         <header class="pane-head">
           <div>
@@ -30,11 +64,17 @@
             <button id="copy-view-link" class="mode-button" type="button" title="Copiar enlace con filtros y colorize (Ctrl+L)" disabled>Copiar vista</button>
             <button id="toggle-incidencias" class="mode-button" type="button" aria-expanded="false" disabled>Incidencias</button>
             <button id="look-mode" class="mode-button" type="button" aria-pressed="false" disabled>Mirar 360°</button>
-            <label class="file-button" for="ifc-file">Abrir IFC</label>
+            <label class="file-button" for="ifc-file" id="upload-ifc-label">Subir IFC</label>
             <input id="ifc-file" class="visually-hidden" type="file" accept=".ifc" />
           </div>
         </header>
-        <div class="file-strip"><span id="ifc-name">Sin modelo</span><span id="ifc-count">—</span></div>
+        <div class="file-strip">
+          <select id="saved-ifc-select" class="strip-select" aria-label="Modelos IFC guardados en la obra">
+            <option value="">Sin modelos guardados</option>
+          </select>
+          <span id="ifc-name" hidden>Sin modelo</span>
+          <span id="ifc-count">—</span>
+        </div>
         <div class="canvas-area" id="model-area">
           <div id="model-canvas" class="model-canvas" aria-label="Visor de modelo IFC"></div>
           <aside id="filter-drawer" class="filter-drawer" aria-label="Filtros BIM" hidden>
@@ -85,40 +125,41 @@
                 <div id="filter-storeys" class="check-list"></div>
               </details>
 
-              <details class="filter-section">
+              <details class="filter-section" open>
                 <summary class="filter-label">Filtros guardados</summary>
+                <input id="save-filter-name" class="filter-input" type="text" placeholder="Nombre del filtro…" />
                 <div class="adv-row">
-                  <input id="save-filter-name" class="filter-input" type="text" placeholder="Nombre del filtro…" />
+                  <select id="save-filter-scope" class="filter-select" aria-label="Alcance del filtro">
+                    <option value="personal">Solo para mí</option>
+                    <option value="group">Compartir con grupo</option>
+                    <option value="project">Toda la obra</option>
+                  </select>
+                  <select id="save-filter-group" class="filter-select" aria-label="Grupo del filtro" hidden></select>
                   <button id="save-filter-btn" class="mini-btn mini-btn-primary" type="button">Guardar</button>
                 </div>
                 <ul id="saved-filters-list" class="saved-list"></ul>
               </details>
             </div>
           </aside>
+
           <aside id="incidencias-drawer" class="filter-drawer incidencia-drawer" aria-label="Incidencias" hidden>
             <div class="filter-drawer-head">
               <div>
-                <strong>Incidencias</strong>
-                <span id="incidencias-summary" class="filter-summary">0 incidencias</span>
+                <strong>Incidencias y tareas</strong>
+                <span id="incidencias-summary" class="filter-summary">0 registros</span>
               </div>
               <button id="close-incidencias" class="icon-btn" type="button" aria-label="Cerrar incidencias">✕</button>
             </div>
 
             <div class="incid-session">
-              <label class="filter-label" for="incid-rol">Actuar como</label>
-              <select id="incid-rol" class="filter-select">
-                <option value="revisor">Revisor (coordinación)</option>
-                <option value="responsable">Responsable (ejecución)</option>
-              </select>
-              <label class="filter-label" for="incid-autor">Tu nombre</label>
-              <input id="incid-autor" class="filter-input" type="text" value="Usuario local" />
+              <span id="incid-session-info" class="incid-muted">Sin sesión</span>
             </div>
 
             <!-- Vista: lista -->
             <div id="incid-view-list" class="filter-body">
               <div class="filter-section">
                 <div class="adv-row">
-                  <button id="incid-new" class="mini-btn mini-btn-primary" type="button" disabled>+ Nueva desde selección</button>
+                  <button id="incid-new" class="mini-btn mini-btn-primary" type="button">+ Nuevo registro</button>
                 </div>
                 <input id="incid-search" class="filter-input" type="search" placeholder="Buscar código, título o elemento…" />
                 <div class="adv-row">
@@ -150,27 +191,34 @@
                 <p class="incid-muted">Se guardará la vista actual de la cámara como punto de vista.</p>
               </div>
               <div class="filter-section">
+                <label class="filter-label" for="form-record-type">Tipo de registro</label>
+                <select id="form-record-type" class="filter-select">
+                  <option value="incidencia">Incidencia (INC)</option>
+                  <option value="observacion">Observación (OBS)</option>
+                  <option value="tarea">Tarea (TSK)</option>
+                </select>
                 <label class="filter-label" for="form-titulo">Título *</label>
                 <input id="form-titulo" class="filter-input" type="text" maxlength="120" placeholder="Ej.: Muro sin revestir en eje B" />
                 <label class="filter-label" for="form-descripcion">Descripción</label>
                 <textarea id="form-descripcion" class="filter-input" rows="3" placeholder="Qué falta o qué está mal"></textarea>
                 <div class="adv-row">
-                  <select id="form-disciplina" class="filter-select" aria-label="Tipo de incidencia"></select>
+                  <select id="form-disciplina" class="filter-select" aria-label="Especialidad"></select>
                   <select id="form-prioridad" class="filter-select" aria-label="Prioridad">
                     <option value="media">Prioridad media</option>
                     <option value="alta">Prioridad alta</option>
                     <option value="baja">Prioridad baja</option>
                   </select>
                 </div>
-                <label class="filter-label" for="form-responsable">Responsable</label>
-                <input id="form-responsable" class="filter-input" type="text" list="responsables-list" placeholder="Nombre de quien corrige" />
-                <datalist id="responsables-list"></datalist>
+                <label class="filter-label" for="form-group">Grupo asignado</label>
+                <select id="form-group" class="filter-select"></select>
+                <label class="filter-label" for="form-user">Responsable (usuario)</label>
+                <select id="form-user" class="filter-select"></select>
                 <label class="filter-label" for="form-plazo">Plazo</label>
                 <input id="form-plazo" class="filter-input" type="date" />
               </div>
               <p id="form-error" class="incid-error" role="alert" hidden></p>
               <div class="adv-row">
-                <button id="form-save" class="mini-btn mini-btn-primary" type="button">Crear incidencia</button>
+                <button id="form-save" class="mini-btn mini-btn-primary" type="button">Guardar</button>
                 <button id="form-cancel" class="mini-btn" type="button">Cancelar</button>
               </div>
             </div>
@@ -181,10 +229,11 @@
               <div id="detail-content"></div>
             </div>
           </aside>
+
           <div id="model-empty" class="empty-state">
             <span class="empty-symbol" aria-hidden="true">◇</span>
-            <h3>Abre un modelo IFC</h3>
-            <p>Podrás recorrerlo, seleccionar elementos y consultar su identificación.</p>
+            <h3>Abre o sube un modelo IFC</h3>
+            <p>Los modelos subidos quedan guardados en la obra con control de revisiones.</p>
           </div>
           <p id="ifc-status" class="status" role="status" aria-live="polite"></p>
         </div>
@@ -197,15 +246,46 @@
             <span class="pane-index">02 / PLANO</span>
             <h2 id="plan-title">Plano 2D</h2>
           </div>
-          <label class="file-button" for="plan-file">Abrir plano</label>
-          <input id="plan-file" class="visually-hidden" type="file" accept=".pdf,.dwg,.dxf,application/pdf" />
+          <div class="model-actions">
+            <button id="toggle-plans-drawer" class="mode-button" type="button" aria-expanded="false">Carpetas</button>
+            <label class="file-button" for="plan-file" id="upload-plan-label">Subir planos</label>
+            <input id="plan-file" class="visually-hidden" type="file" accept=".pdf,.dwg,.dxf,application/pdf" multiple />
+          </div>
         </header>
-        <div class="file-strip"><span id="plan-name">Sin plano</span><span id="plan-meta">PDF · DWG · DXF</span></div>
+        <div class="file-strip">
+          <select id="saved-plan-select" class="strip-select" aria-label="Planos 2D guardados en la obra">
+            <option value="">Sin planos guardados</option>
+          </select>
+          <span id="plan-name" hidden>Sin plano</span>
+          <span id="plan-meta">PDF · DWG · DXF</span>
+        </div>
         <div class="plan-area" id="plan-area">
+          <aside id="plans-drawer" class="plans-drawer" aria-label="Carpetas y niveles de planos" hidden>
+            <div class="plans-drawer-head">
+              <div class="plans-tabs" role="tablist" aria-label="Agrupar planos">
+                <button type="button" class="plans-tab is-active" data-plans-group="storey" aria-selected="true">Niveles</button>
+                <button type="button" class="plans-tab" data-plans-group="discipline" aria-selected="false">Disciplinas</button>
+              </div>
+              <button id="close-plans-drawer" class="icon-btn" type="button" aria-label="Cerrar carpetas">✕</button>
+            </div>
+            <div class="plans-drawer-body">
+              <input id="plans-search" class="filter-input" type="search" placeholder="Buscar planos…" />
+              <div id="plans-upload-dest" class="plans-upload-dest">
+                <span class="filter-label">Destino al subir</span>
+                <div class="plans-dest-grid">
+                  <label class="filter-label" for="upload-plan-storey">Nivel</label>
+                  <select id="upload-plan-storey" class="filter-select" aria-label="Nivel del plano al subir"></select>
+                  <label class="filter-label" for="upload-plan-folder">Disciplina</label>
+                  <select id="upload-plan-folder" class="filter-select" aria-label="Disciplina del plano al subir"></select>
+                </div>
+              </div>
+              <div id="plans-tree" class="plans-tree"></div>
+            </div>
+          </aside>
           <div id="plan-empty" class="empty-state">
             <span class="empty-symbol plan-symbol" aria-hidden="true">▱</span>
-            <h3>Abre un plano</h3>
-            <p>Revisa páginas, detalles y notas del plano junto al modelo.</p>
+            <h3>Abre o sube un plano</h3>
+            <p>PDF, DWG o DXF guardados en la obra junto al modelo 3D.</p>
           </div>
           <canvas id="pdf-canvas" aria-label="Página del plano PDF"></canvas>
           <div id="cad-canvas" aria-label="Visor de plano CAD"></div>
@@ -224,7 +304,7 @@
       </section>
     </main>
 
-    <aside class="inspector" aria-labelledby="inspector-title">
+    <aside id="inspector-panel" class="inspector" aria-labelledby="inspector-title">
       <div class="inspector-main">
         <div>
           <span class="pane-index">SELECCIÓN</span>
@@ -242,6 +322,189 @@
       </div>
       <div id="element-properties" class="element-properties" hidden></div>
     </aside>
+
+    <!-- Overlay de Login / Aceptar Invitación -->
+    <div id="auth-overlay" class="modal-backdrop" hidden>
+      <div class="modal-card auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+        <div class="auth-brand">
+          <span class="identity-mark" aria-hidden="true">I<span>·</span></span>
+          <div>
+            <p class="eyebrow">Interhaus · Visor IFC</p>
+            <h2 id="auth-title">Iniciar sesión</h2>
+          </div>
+        </div>
+
+        <form id="login-form" class="modal-form">
+          <label class="filter-label" for="login-email">Correo</label>
+          <input id="login-email" class="filter-input" type="email" required autocomplete="username" placeholder="admin@interhaus.local" />
+          <label class="filter-label" for="login-password">Contraseña</label>
+          <input id="login-password" class="filter-input" type="password" required autocomplete="current-password" />
+          <p id="login-error" class="incid-error" role="alert" hidden></p>
+          <button class="file-button auth-submit" type="submit">Entrar</button>
+          <p class="incid-muted">Acceso inicial local: <code>admin@interhaus.local</code> / <code>admin1234</code></p>
+        </form>
+
+        <form id="invite-form" class="modal-form" hidden>
+          <p id="invite-context" class="incid-muted"></p>
+          <label class="filter-label" for="invite-name">Tu nombre completo</label>
+          <input id="invite-name" class="filter-input" type="text" required />
+          <label class="filter-label" for="invite-password">Define tu contraseña (mín. 6 caracteres)</label>
+          <input id="invite-password" class="filter-input" type="password" minlength="6" required />
+          <p id="invite-error" class="incid-error" role="alert" hidden></p>
+          <button class="file-button auth-submit" type="submit">Aceptar invitación y entrar</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal para asignar nivel y disciplina a un plano -->
+    <div id="plan-edit-modal" class="modal-backdrop" hidden>
+      <div class="modal-card auth-card" role="dialog" aria-modal="true" aria-labelledby="pe-title">
+        <header class="modal-head">
+          <div>
+            <span class="pane-index">PLANOS 2D</span>
+            <h2 id="pe-title">Mover plano</h2>
+          </div>
+          <button id="close-plan-edit" class="icon-btn" type="button" aria-label="Cerrar">✕</button>
+        </header>
+        <form id="plan-edit-form" class="modal-form">
+          <label class="filter-label" for="pe-storey">Nivel</label>
+          <select id="pe-storey" class="filter-select"></select>
+          <label class="filter-label" for="pe-discipline">Disciplina</label>
+          <select id="pe-discipline" class="filter-select"></select>
+          <p id="pe-error" class="incid-error" role="alert" hidden></p>
+          <button id="pe-save" class="file-button auth-submit" type="submit">Guardar</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Ajustes: obra, grupos e invitados, y alta de obras (admin de sistema) -->
+    <div id="settings-modal" class="modal-backdrop" hidden>
+      <div class="modal-card settings-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <header class="modal-head">
+          <div>
+            <span class="pane-index">AJUSTES</span>
+            <h2 id="settings-title">Ajustes</h2>
+          </div>
+          <button id="close-settings-modal" class="icon-btn" type="button" aria-label="Cerrar">✕</button>
+        </header>
+
+        <div class="settings-layout">
+          <nav class="settings-nav" aria-label="Secciones de ajustes">
+            <button class="settings-tab" type="button" data-settings-tab="obra" aria-selected="true">Obra</button>
+            <button class="settings-tab" type="button" data-settings-tab="grupos" aria-selected="false">Grupos e invitados</button>
+            <button id="settings-tab-catalogo" class="settings-tab" type="button" data-settings-tab="catalogo" aria-selected="false" hidden>Disciplinas y niveles</button>
+            <button id="settings-tab-nueva-obra" class="settings-tab" type="button" data-settings-tab="nueva-obra" aria-selected="false" hidden>Crear obra</button>
+          </nav>
+
+          <div class="settings-panels">
+            <section class="settings-panel" data-settings-panel="obra">
+              <p id="obra-summary" class="incid-muted"></p>
+              <form id="edit-project-form" class="modal-form">
+                <p id="obra-readonly-note" class="incid-muted" hidden>Solo un administrador de la obra puede editar estos datos.</p>
+                <label class="filter-label" for="ep-name">Nombre de la obra *</label>
+                <input id="ep-name" class="filter-input" type="text" required />
+                <label class="filter-label" for="ep-code">Código</label>
+                <input id="ep-code" class="filter-input" type="text" />
+                <label class="filter-label" for="ep-desc">Descripción</label>
+                <textarea id="ep-desc" class="filter-input" rows="2"></textarea>
+                <p id="ep-error" class="incid-error" role="alert" hidden></p>
+                <button id="ep-submit" class="file-button auth-submit" type="submit">Guardar cambios</button>
+              </form>
+            </section>
+
+            <section class="settings-panel" data-settings-panel="grupos" hidden>
+          <div class="groups-toolbar">
+            <input id="groups-search" class="filter-input" type="search" placeholder="Buscar grupo o persona…" />
+            <span id="groups-count" class="incid-muted"></span>
+          </div>
+
+          <div class="groups-admin-forms" id="groups-admin-forms">
+            <form id="create-group-form" class="admin-panel">
+              <h3>Nuevo grupo</h3>
+              <div class="adv-row">
+                <input id="new-group-name" class="filter-input" type="text" placeholder="Ej.: MEP - Seguridad, OOCC…" required />
+                <button class="mini-btn mini-btn-primary" type="submit">Crear grupo</button>
+              </div>
+              <div class="perm-row">
+                <label><input id="perm-create" type="checkbox" checked /> Crear incidencias</label>
+                <label><input id="perm-approve" type="checkbox" /> Aprobar/cerrar</label>
+                <label><input id="perm-upload" type="checkbox" /> Subir archivos</label>
+                <label><input id="perm-manage" type="checkbox" /> Admin grupos</label>
+              </div>
+            </form>
+
+            <form id="invite-user-form" class="admin-panel">
+              <h3>Invitar persona a un grupo</h3>
+              <div class="adv-row">
+                <input id="inv-email" class="filter-input" type="email" placeholder="correo@empresa.cl" required />
+                <input id="inv-name" class="filter-input" type="text" placeholder="Nombre" />
+              </div>
+              <div class="adv-row">
+                <select id="inv-group" class="filter-select" aria-label="Grupo destino"></select>
+                <select id="inv-role" class="filter-select" aria-label="Rol en la obra">
+                  <option value="member">Miembro</option>
+                  <option value="coordinator">Coordinador</option>
+                  <option value="viewer">Visitante (lectura)</option>
+                  <option value="project_admin">Admin obra</option>
+                </select>
+                <button class="mini-btn mini-btn-primary" type="submit">Invitar</button>
+              </div>
+              <div id="inv-link-box" class="invite-link-box" hidden>
+                <input id="inv-link-input" class="filter-input" type="text" readonly />
+                <button id="inv-link-copy" class="mini-btn" type="button">Copiar enlace</button>
+              </div>
+            </form>
+          </div>
+
+          <p id="groups-error" class="incid-error" role="alert" hidden></p>
+
+          <div id="groups-grid" class="groups-grid"></div>
+
+          <details class="pending-invites-box" id="pending-invites-box">
+            <summary class="filter-label">Invitaciones pendientes</summary>
+            <ul id="pending-invites-list" class="saved-list"></ul>
+          </details>
+            </section>
+
+            <section class="settings-panel" data-settings-panel="catalogo" hidden>
+              <p class="incid-muted">Define aquí las disciplinas y niveles de la obra. Los planos solo pueden asignarse a valores de esta lista; así se mantiene el orden como en Dalux (Box → Discipline setup y Locations → Levels).</p>
+              <div class="catalog-grid">
+                <section class="admin-panel">
+                  <h3>Disciplinas</h3>
+                  <ul id="cat-disc-list" class="catalog-list"></ul>
+                  <form id="cat-disc-form" class="adv-row">
+                    <input id="cat-disc-name" class="filter-input" type="text" maxlength="80" placeholder="Ej.: 500 - Estructura" required />
+                    <button class="mini-btn mini-btn-primary" type="submit">Agregar</button>
+                  </form>
+                </section>
+                <section class="admin-panel">
+                  <h3>Niveles</h3>
+                  <ul id="cat-level-list" class="catalog-list"></ul>
+                  <form id="cat-level-form" class="adv-row">
+                    <input id="cat-level-name" class="filter-input" type="text" maxlength="80" placeholder="Ej.: Piso 6" required />
+                    <button class="mini-btn mini-btn-primary" type="submit">Agregar</button>
+                  </form>
+                </section>
+              </div>
+              <p id="cat-error" class="incid-error" role="alert" hidden></p>
+            </section>
+
+            <section class="settings-panel" data-settings-panel="nueva-obra" hidden>
+              <form id="new-project-form" class="modal-form">
+                <label class="filter-label" for="proj-name">Nombre de la obra *</label>
+                <input id="proj-name" class="filter-input" type="text" required placeholder="Ej.: Edificio Parque Norte" />
+                <label class="filter-label" for="proj-code">Código</label>
+                <input id="proj-code" class="filter-input" type="text" placeholder="OBRA-002 (opcional)" />
+                <label class="filter-label" for="proj-desc">Descripción</label>
+                <textarea id="proj-desc" class="filter-input" rows="2"></textarea>
+                <p id="proj-error" class="incid-error" role="alert" hidden></p>
+                <button class="file-button auth-submit" type="submit">Crear obra</button>
+              </form>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -11,23 +11,16 @@ import {
   decodeFilterFromHash,
   encodeFilterToHash,
   getElementFieldValue,
-  loadSavedFilters,
   matchesFilter,
-  saveSavedFilters,
   type FilterState,
   type IfcElementInfo,
-  type SavedFilter,
 } from './ifcFilter';
 import {
   ACCIONES,
   DISCIPLINAS,
   ESTADO_LABEL,
-  LocalIncidenciaRepository,
   accionesDisponibles,
-  aplicarAccion,
-  crearIncidencia,
   filtrarIncidencias,
-  filtroVacio,
   incidenciasDeElemento,
   toCsv,
   type FiltroIncidencias,
@@ -39,6 +32,19 @@ import {
   type IncidenciaRol,
   type IncidenciaVista,
 } from './incidencias';
+import {
+  api,
+  type AuthUser,
+  type ProjectAccess,
+  type ProjectDocument,
+  type ProjectGroup,
+  type ProjectSummary,
+  type ProjectUser,
+  type ServerIncidencia,
+  type ServerSavedFilter,
+  type PlanCatalog,
+} from './api';
+import { createGroupsModalController } from './groupsUi';
 
 function el<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -46,8 +52,94 @@ function el<T extends HTMLElement>(id: string): T {
   return found as T;
 }
 
+// Topbar & auth
+const topbarControls = el<HTMLElement>('topbar-controls');
+const projectSwitcher = el<HTMLElement>('project-switcher');
+const openHubBtn = el<HTMLButtonElement>('open-hub-btn');
+const projectSelect = el<HTMLSelectElement>('project-select');
+const openSettingsBtn = el<HTMLButtonElement>('open-settings-btn');
+const workspaceEl = el<HTMLElement>('workspace');
+const inspectorPanel = el<HTMLElement>('inspector-panel');
+const projectsHub = el<HTMLElement>('projects-hub');
+const hubTitle = el<HTMLElement>('hub-title');
+const hubSearch = el<HTMLInputElement>('hub-search');
+const hubNewProjectBtn = el<HTMLButtonElement>('hub-new-project-btn');
+const hubGrid = el<HTMLElement>('hub-grid');
+const hubEmpty = el<HTMLElement>('hub-empty');
+const SESSION_PROJECT_KEY = 'visor-ifc:active-project';
+const VIEW_MODE_KEY = 'visor-ifc:view-mode';
+type ViewMode = '3d' | '2d' | 'split';
+const viewModeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-view-mode]'));
+
+const togglePlansDrawerBtn = el<HTMLButtonElement>('toggle-plans-drawer');
+const plansDrawer = el<HTMLElement>('plans-drawer');
+const closePlansDrawerBtn = el<HTMLButtonElement>('close-plans-drawer');
+const plansTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-plans-group]'));
+const plansSearch = el<HTMLInputElement>('plans-search');
+const plansUploadDest = el<HTMLElement>('plans-upload-dest');
+const uploadPlanStorey = el<HTMLSelectElement>('upload-plan-storey');
+const uploadPlanFolder = el<HTMLSelectElement>('upload-plan-folder');
+const plansTree = el<HTMLElement>('plans-tree');
+let plansGroupMode: 'storey' | 'discipline' = 'storey';
+let planCatalog: PlanCatalog | null = null;
+
+const catDiscList = el<HTMLUListElement>('cat-disc-list');
+const catDiscForm = el<HTMLFormElement>('cat-disc-form');
+const catDiscName = el<HTMLInputElement>('cat-disc-name');
+const catLevelList = el<HTMLUListElement>('cat-level-list');
+const catLevelForm = el<HTMLFormElement>('cat-level-form');
+const catLevelName = el<HTMLInputElement>('cat-level-name');
+const catError = el<HTMLElement>('cat-error');
+
+const planEditModal = el<HTMLElement>('plan-edit-modal');
+const closePlanEdit = el<HTMLButtonElement>('close-plan-edit');
+const planEditForm = el<HTMLFormElement>('plan-edit-form');
+const peTitle = el<HTMLElement>('pe-title');
+const peStorey = el<HTMLSelectElement>('pe-storey');
+const peDiscipline = el<HTMLSelectElement>('pe-discipline');
+const peError = el<HTMLElement>('pe-error');
+let planEditDocId: string | null = null;
+const currentUserLabel = el<HTMLElement>('current-user-label');
+const logoutBtn = el<HTMLButtonElement>('logout-btn');
+
+const authOverlay = el<HTMLElement>('auth-overlay');
+const authTitle = el<HTMLElement>('auth-title');
+const loginForm = el<HTMLFormElement>('login-form');
+const loginEmail = el<HTMLInputElement>('login-email');
+const loginPassword = el<HTMLInputElement>('login-password');
+const loginError = el<HTMLElement>('login-error');
+const inviteForm = el<HTMLFormElement>('invite-form');
+const inviteContext = el<HTMLElement>('invite-context');
+const inviteName = el<HTMLInputElement>('invite-name');
+const invitePassword = el<HTMLInputElement>('invite-password');
+const inviteError = el<HTMLElement>('invite-error');
+
+const settingsModal = el<HTMLElement>('settings-modal');
+const closeSettingsModal = el<HTMLButtonElement>('close-settings-modal');
+const settingsTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-settings-tab]'));
+const settingsPanels = Array.from(document.querySelectorAll<HTMLElement>('[data-settings-panel]'));
+const settingsTabNuevaObra = el<HTMLButtonElement>('settings-tab-nueva-obra');
+const obraSummary = el<HTMLElement>('obra-summary');
+const obraReadonlyNote = el<HTMLElement>('obra-readonly-note');
+const editProjectForm = el<HTMLFormElement>('edit-project-form');
+const epName = el<HTMLInputElement>('ep-name');
+const epCode = el<HTMLInputElement>('ep-code');
+const epDesc = el<HTMLTextAreaElement>('ep-desc');
+const epError = el<HTMLElement>('ep-error');
+const epSubmit = el<HTMLButtonElement>('ep-submit');
+const newProjectForm = el<HTMLFormElement>('new-project-form');
+const projName = el<HTMLInputElement>('proj-name');
+const projCode = el<HTMLInputElement>('proj-code');
+const projDesc = el<HTMLTextAreaElement>('proj-desc');
+const projError = el<HTMLElement>('proj-error');
+
+// Visor 3D y 2D
 const ifcInput = el<HTMLInputElement>('ifc-file');
 const planInput = el<HTMLInputElement>('plan-file');
+const uploadIfcLabel = el<HTMLElement>('upload-ifc-label');
+const uploadPlanLabel = el<HTMLElement>('upload-plan-label');
+const savedIfcSelect = el<HTMLSelectElement>('saved-ifc-select');
+const savedPlanSelect = el<HTMLSelectElement>('saved-plan-select');
 const modelEmpty = el<HTMLElement>('model-empty');
 const planEmpty = el<HTMLElement>('plan-empty');
 const ifcStatus = el<HTMLElement>('ifc-status');
@@ -66,7 +158,7 @@ const zoomIn = el<HTMLButtonElement>('zoom-in');
 const lookMode = el<HTMLButtonElement>('look-mode');
 const modelHint = el<HTMLElement>('model-hint');
 
-// Controles de filtros BIM
+// Filtros BIM
 const toggleFiltersBtn = el<HTMLButtonElement>('toggle-filters');
 const copyViewLinkBtn = el<HTMLButtonElement>('copy-view-link');
 const filterDrawer = el<HTMLElement>('filter-drawer');
@@ -86,6 +178,8 @@ const activeRulesEl = el<HTMLElement>('active-rules');
 const filterTypesEl = el<HTMLElement>('filter-types');
 const filterStoreysEl = el<HTMLElement>('filter-storeys');
 const saveFilterName = el<HTMLInputElement>('save-filter-name');
+const saveFilterScope = el<HTMLSelectElement>('save-filter-scope');
+const saveFilterGroup = el<HTMLSelectElement>('save-filter-group');
 const saveFilterBtn = el<HTMLButtonElement>('save-filter-btn');
 const savedFiltersList = el<HTMLUListElement>('saved-filters-list');
 
@@ -96,13 +190,12 @@ const selFilterStoreyBtn = el<HTMLButtonElement>('sel-filter-storey');
 const selCrearBtn = el<HTMLButtonElement>('sel-crear-incidencia');
 const selIncidInfo = el<HTMLElement>('sel-incidencias-info');
 
-// Controles de incidencias
+// Incidencias
 const incidenciasToggle = el<HTMLButtonElement>('toggle-incidencias');
 const incidenciasDrawer = el<HTMLElement>('incidencias-drawer');
 const closeIncidenciasBtn = el<HTMLButtonElement>('close-incidencias');
 const incidenciasSummary = el<HTMLElement>('incidencias-summary');
-const incidRol = el<HTMLSelectElement>('incid-rol');
-const incidAutor = el<HTMLInputElement>('incid-autor');
+const incidSessionInfo = el<HTMLElement>('incid-session-info');
 const incidViewList = el<HTMLElement>('incid-view-list');
 const incidViewForm = el<HTMLElement>('incid-view-form');
 const incidViewDetail = el<HTMLElement>('incid-view-detail');
@@ -115,12 +208,13 @@ const incidFNivel = el<HTMLSelectElement>('incid-f-nivel');
 const incidExportBtn = el<HTMLButtonElement>('incid-export');
 const incidList = el<HTMLUListElement>('incid-list');
 const formElemento = el<HTMLElement>('form-elemento');
+const formRecordType = el<HTMLSelectElement>('form-record-type');
 const formTitulo = el<HTMLInputElement>('form-titulo');
 const formDescripcion = el<HTMLTextAreaElement>('form-descripcion');
 const formDisciplina = el<HTMLSelectElement>('form-disciplina');
 const formPrioridad = el<HTMLSelectElement>('form-prioridad');
-const formResponsable = el<HTMLInputElement>('form-responsable');
-const responsablesList = el<HTMLDataListElement>('responsables-list');
+const formGroup = el<HTMLSelectElement>('form-group');
+const formUser = el<HTMLSelectElement>('form-user');
 const formPlazo = el<HTMLInputElement>('form-plazo');
 const formError = el<HTMLElement>('form-error');
 const formSave = el<HTMLButtonElement>('form-save');
@@ -133,20 +227,30 @@ const orbitHint = window.matchMedia('(pointer: coarse)').matches
   : 'Arrastrar para orbitar · Shift + arrastrar para mirar 360° · clic para seleccionar';
 modelHint.textContent = orbitHint;
 
+// Estado global de sesión y obra
+let currentUser: AuthUser | null = null;
+let projects: ProjectSummary[] = [];
+let activeProjectId: string | null = null;
+let activeAccess: ProjectAccess | null = null;
+let projectGroups: ProjectGroup[] = [];
+let projectMembers: ProjectUser[] = [];
+let projectDocuments: ProjectDocument[] = [];
+let activeInviteToken: string | null = null;
+
+// Estado visor / filtros / incidencias
 let filterState: FilterState = createEmptyFilterState();
 let currentSelection: IfcSelection | null = null;
-let savedFilters: SavedFilter[] = loadSavedFilters();
+let savedFilters: ServerSavedFilter[] = [];
 let availableFields: Array<{ key: string; label: string }> = [];
 let statusTimer: number | null = null;
 
-// Estado de incidencias
-const incidRepo = new LocalIncidenciaRepository();
-let incidencias: Incidencia[] = incidRepo.listar();
+let incidencias: ServerIncidencia[] = [];
 let modelLoaded = false;
 let currentFileName = '';
 let currentRevision = '';
+let currentDocumentRevisionId: string | null = null;
 let currentIncidId: string | null = null;
-let formContext: { elemento: IncidenciaElemento | null; vista: IncidenciaVista } | null = null;
+let formContext: { elemento: IncidenciaElemento | null; vista: IncidenciaVista | null } | null = null;
 
 const ESTADO_COLOR: Record<IncidenciaEstado, string> = {
   abierta: '#b5483a',
@@ -155,35 +259,33 @@ const ESTADO_COLOR: Record<IncidenciaEstado, string> = {
   cerrada: '#3a7d44',
 };
 
+const SCOPE_LABEL: Record<ServerSavedFilter['scope'], string> = {
+  personal: 'Personal',
+  group: 'Grupo',
+  project: 'Obra',
+};
+
 function flashStatus(message: string): void {
   ifcStatus.textContent = message;
   if (statusTimer !== null) window.clearTimeout(statusTimer);
   statusTimer = window.setTimeout(() => {
     if (ifcStatus.textContent === message) ifcStatus.textContent = '';
-  }, 2600);
+  }, 2800);
 }
 
 function uniq(values: string[]): string[] {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b));
 }
 
-function currentRol(): IncidenciaRol {
-  return incidRol.value === 'responsable' ? 'responsable' : 'revisor';
-}
-
-function currentAutor(): string {
-  return incidAutor.value.trim() || 'Usuario local';
+function effectiveRol(): IncidenciaRol {
+  if (!activeAccess) return 'responsable';
+  return activeAccess.isAdmin || activeAccess.permissions.canApproveIssues ? 'revisor' : 'responsable';
 }
 
 function fechaLocal(iso: string): string {
   return new Date(iso).toLocaleString('es-CL', { dateStyle: 'short', timeStyle: 'short' });
 }
 
-function persistIncidencias(): void {
-  incidRepo.guardar(incidencias);
-}
-
-/** expressIds de elementos con incidencias abiertas, para marcarlos en 3D. */
 function refreshMarks(): void {
   const ids = new Set<number>();
   for (const inc of incidencias) {
@@ -199,7 +301,8 @@ function showSelection(value: IfcSelection | null): void {
   const hasSelection = value !== null;
   btnIsolate.disabled = !hasSelection;
   btnHide.disabled = !hasSelection;
-  selCrearBtn.disabled = !hasSelection;
+  const canCreate = Boolean(activeAccess && (activeAccess.isAdmin || activeAccess.permissions.canCreateIssues));
+  selCrearBtn.disabled = !hasSelection || !canCreate;
   selectionActions.hidden = !hasSelection;
 
   const related = value ? incidenciasDeElemento(incidencias, value.globalId) : [];
@@ -275,6 +378,828 @@ function showSelection(value: IfcSelection | null): void {
 }
 
 const ifcViewer = new IfcViewer(el('model-canvas'), showSelection);
+
+const groupsModal = createGroupsModalController({
+  getProjectId: () => activeProjectId,
+  onDataChanged: ({ access, groups, members }) => {
+    activeAccess = access;
+    projectGroups = groups;
+    projectMembers = members;
+    updatePermissionUi();
+    populateFilterGroupSelect();
+    if (!incidViewDetail.hidden) renderDetail();
+  },
+  onNotify: flashStatus,
+});
+
+type SettingsTab = 'obra' | 'grupos' | 'nueva-obra' | 'catalogo';
+
+function renderObraPanel(): void {
+  const current = projects.find((p) => p.id === activeProjectId);
+  const canEdit = Boolean(activeAccess?.isAdmin);
+  obraSummary.textContent = current
+    ? `${current.name} · ${current.code}${current.description ? ` — ${current.description}` : ''}`
+    : 'Sin obra activa.';
+  epName.value = current?.name ?? '';
+  epCode.value = current?.code ?? '';
+  epDesc.value = current?.description ?? '';
+  epName.disabled = !canEdit;
+  epCode.disabled = !canEdit;
+  epDesc.disabled = !canEdit;
+  epSubmit.hidden = !canEdit;
+  obraReadonlyNote.hidden = canEdit;
+  epError.hidden = true;
+}
+
+function showSettingsTab(tab: SettingsTab): void {
+  for (const btn of settingsTabs) {
+    const active = btn.dataset.settingsTab === tab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+  for (const panel of settingsPanels) {
+    panel.hidden = panel.dataset.settingsPanel !== tab;
+  }
+  if (tab === 'obra') renderObraPanel();
+  if (tab === 'grupos') {
+    groupsModal.refresh().catch((e) => {
+      flashStatus(e instanceof Error ? e.message : 'No se pudieron cargar los grupos.');
+    });
+  }
+  if (tab === 'nueva-obra') projError.hidden = true;
+  if (tab === 'catalogo') {
+    catError.hidden = true;
+    renderCatalogPanel();
+    if (activeProjectId) void loadPlanCatalog(activeProjectId);
+  }
+}
+
+function openSettings(tab: SettingsTab = 'obra'): void {
+  const hasActiveProject = Boolean(activeProjectId);
+  for (const btn of settingsTabs) {
+    const t = btn.dataset.settingsTab as SettingsTab;
+    if (t === 'obra' || t === 'grupos') {
+      btn.hidden = !hasActiveProject;
+    }
+    if (t === 'catalogo') {
+      btn.hidden = !(hasActiveProject && activeAccess?.isAdmin);
+    }
+  }
+  settingsModal.hidden = false;
+  showSettingsTab(hasActiveProject ? tab : 'nueva-obra');
+}
+
+function updatePermissionUi(): void {
+  const canUpload = Boolean(activeAccess && (activeAccess.isAdmin || activeAccess.permissions.canUploadDocuments));
+  const canCreate = Boolean(activeAccess && (activeAccess.isAdmin || activeAccess.permissions.canCreateIssues));
+  uploadIfcLabel.hidden = !canUpload;
+  uploadPlanLabel.hidden = !canUpload;
+  plansUploadDest.hidden = !canUpload;
+  incidNewBtn.disabled = !canCreate;
+  selCrearBtn.disabled = !currentSelection || !canCreate;
+
+  const rolLabel = effectiveRol() === 'revisor' ? 'Revisor / Aprobador' : 'Responsable / Miembro';
+  incidSessionInfo.textContent = currentUser
+    ? `${currentUser.fullName} · ${rolLabel}`
+    : 'Sin sesión';
+}
+
+function populateFilterGroupSelect(): void {
+  const prev = saveFilterGroup.value;
+  saveFilterGroup.replaceChildren();
+  for (const g of projectGroups) {
+    const opt = document.createElement('option');
+    opt.value = g.id;
+    opt.textContent = g.name;
+    saveFilterGroup.append(opt);
+  }
+  if (projectGroups.some((g) => g.id === prev)) saveFilterGroup.value = prev;
+}
+
+// ---------- Auth & Obras ----------
+
+async function bootstrap(): Promise<void> {
+  const inviteMatch = window.location.hash.match(/invite=([a-f0-9]+)/i);
+  if (inviteMatch) {
+    activeInviteToken = inviteMatch[1];
+    try {
+      const { invitation } = await api.getInvite(activeInviteToken);
+      authTitle.textContent = 'Aceptar invitación';
+      inviteContext.textContent = `Fuiste invitado (${invitation.email}) a la obra «${invitation.projectName}»${
+        invitation.groupName ? ` en el grupo ${invitation.groupName}` : ''
+      }.`;
+      inviteName.value = invitation.fullName;
+      loginForm.hidden = true;
+      inviteForm.hidden = false;
+      authOverlay.hidden = false;
+      return;
+    } catch (e) {
+      loginError.textContent = e instanceof Error ? e.message : 'Invitación inválida.';
+      loginError.hidden = false;
+    }
+  }
+
+  try {
+    const { user } = await api.me();
+    if (!user) {
+      showLogin();
+      return;
+    }
+    await onAuthenticated(user);
+  } catch {
+    showLogin();
+  }
+}
+
+function showLogin(): void {
+  currentUser = null;
+  activeProjectId = null;
+  sessionStorage.removeItem(SESSION_PROJECT_KEY);
+  topbarControls.hidden = true;
+  projectsHub.hidden = true;
+  workspaceEl.hidden = false;
+  authTitle.textContent = 'Iniciar sesión';
+  loginForm.hidden = false;
+  inviteForm.hidden = true;
+  loginError.hidden = true;
+  authOverlay.hidden = false;
+  loginEmail.focus();
+}
+
+function renderProjectsHub(): void {
+  const q = hubSearch.value.trim().toLowerCase();
+  const filtered = q
+    ? projects.filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.code.toLowerCase().includes(q) ||
+          p.description.toLowerCase().includes(q),
+      )
+    : projects;
+
+  hubGrid.replaceChildren();
+  hubEmpty.hidden = filtered.length > 0;
+
+  for (const p of filtered) {
+    const card = document.createElement('article');
+    card.className = 'hub-card';
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', `Entrar a ${p.name}`);
+
+    const code = document.createElement('span');
+    code.className = 'hub-card-code';
+    code.textContent = p.code;
+
+    const title = document.createElement('h3');
+    title.className = 'hub-card-title';
+    title.textContent = p.name;
+
+    const desc = document.createElement('p');
+    desc.className = 'hub-card-desc';
+    desc.textContent = p.description || 'Sin descripción';
+
+    const stats = document.createElement('div');
+    stats.className = 'hub-card-stats';
+    const s = p.stats ?? { modelsCount: 0, plansCount: 0, openIssuesCount: 0, membersCount: 0 };
+    stats.innerHTML = `
+      <span><strong>${s.modelsCount}</strong> 3D</span>
+      <span><strong>${s.plansCount}</strong> 2D</span>
+      <span><strong>${s.openIssuesCount}</strong> abiertas</span>
+      <span><strong>${s.membersCount}</strong> personas</span>
+    `;
+
+    const foot = document.createElement('div');
+    foot.className = 'hub-card-foot';
+    const role = document.createElement('span');
+    role.className = 'incid-muted';
+    const roleMap: Record<string, string> = {
+      project_admin: 'Admin obra',
+      coordinator: 'Coordinador',
+      member: 'Miembro',
+      viewer: 'Visitante',
+    };
+    role.textContent = p.access?.isAdmin
+      ? 'Admin'
+      : roleMap[p.access?.projectRole ?? ''] ?? 'Acceso';
+
+    const enter = document.createElement('span');
+    enter.className = 'hub-card-enter';
+    enter.textContent = 'Entrar →';
+
+    foot.append(role, enter);
+    card.append(code, title, desc, stats, foot);
+
+    const open = () => void enterProject(p.id);
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        open();
+      }
+    });
+    hubGrid.append(card);
+  }
+}
+
+async function showProjectsHub(refreshList = false): Promise<void> {
+  activeProjectId = null;
+  sessionStorage.removeItem(SESSION_PROJECT_KEY);
+  closeIncidDrawer();
+  filterDrawer.hidden = true;
+  projectSwitcher.hidden = true;
+  workspaceEl.hidden = true;
+  inspectorPanel.hidden = true;
+  projectsHub.hidden = false;
+  hubTitle.textContent = currentUser?.isSystemAdmin ? 'Todas las obras' : 'Mis obras';
+  hubNewProjectBtn.hidden = !currentUser?.isSystemAdmin;
+
+  if (refreshList) {
+    try {
+      const { projects: list } = await api.listProjects();
+      projects = list;
+      renderProjectSelect();
+    } catch {
+      // mantener lista actual
+    }
+  }
+  renderProjectsHub();
+}
+
+async function enterProject(projectId: string): Promise<void> {
+  sessionStorage.setItem(SESSION_PROJECT_KEY, projectId);
+  projectsHub.hidden = true;
+  workspaceEl.hidden = false;
+  inspectorPanel.hidden = false;
+  projectSwitcher.hidden = false;
+  await selectProject(projectId);
+}
+
+async function onAuthenticated(user: AuthUser, preferredProjectId?: string): Promise<void> {
+  currentUser = user;
+  authOverlay.hidden = true;
+  topbarControls.hidden = false;
+  currentUserLabel.textContent = user.isSystemAdmin ? `${user.fullName} (Admin)` : user.fullName;
+  settingsTabNuevaObra.hidden = !user.isSystemAdmin;
+
+  const { projects: list } = await api.listProjects();
+  projects = list;
+  renderProjectSelect();
+
+  if (preferredProjectId && projects.some((p) => p.id === preferredProjectId)) {
+    await enterProject(preferredProjectId);
+    return;
+  }
+
+  const savedId = sessionStorage.getItem(SESSION_PROJECT_KEY);
+  if (savedId && projects.some((p) => p.id === savedId)) {
+    await enterProject(savedId);
+    return;
+  }
+
+  await showProjectsHub(false);
+}
+
+function renderProjectSelect(): void {
+  projectSelect.replaceChildren();
+  for (const p of projects) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = `${p.code} · ${p.name}`;
+    projectSelect.append(opt);
+  }
+  if (activeProjectId) projectSelect.value = activeProjectId;
+}
+
+async function selectProject(projectId: string): Promise<void> {
+  activeProjectId = projectId;
+  projectSelect.value = projectId;
+  closeIncidDrawer();
+  filterDrawer.hidden = true;
+  toggleFiltersBtn.setAttribute('aria-expanded', 'false');
+
+  const [groupsRes, docsRes, filtersRes, issuesRes] = await Promise.all([
+    api.getProjectGroups(projectId),
+    api.listDocuments(projectId),
+    api.listFilters(projectId),
+    api.listIssues(projectId),
+  ]);
+
+  activeAccess = groupsRes.access;
+  projectGroups = groupsRes.groups;
+  projectMembers = groupsRes.members;
+  projectDocuments = docsRes.documents;
+  await loadPlanCatalog(projectId);
+  savedFilters = filtersRes.filters;
+  incidencias = issuesRes.issues;
+
+  updatePermissionUi();
+  populateFilterGroupSelect();
+  renderDocumentSelectors();
+  renderSavedFilters();
+  renderIncidList();
+  incidenciasToggle.disabled = false;
+
+  // Abrir automáticamente el último IFC guardado de la obra si existe
+  const firstModel = projectDocuments.find((d) => d.kind === 'model_ifc' && d.revisions.length > 0);
+  if (firstModel) {
+    const rev = firstModel.revisions[0];
+    savedIfcSelect.value = rev.id;
+    await openSavedIfc(firstModel, rev.id);
+  } else {
+    modelLoaded = false;
+    currentDocumentRevisionId = null;
+    modelEmpty.hidden = false;
+    el('ifc-count').textContent = '—';
+    lookMode.disabled = true;
+    toggleFiltersBtn.disabled = true;
+    copyViewLinkBtn.disabled = true;
+  }
+
+  // Abrir automáticamente el último plano 2D guardado si existe
+  const firstPlan = projectDocuments.find((d) => d.kind === 'plan_2d' && d.revisions.length > 0);
+  if (firstPlan) {
+    const rev = firstPlan.revisions[0];
+    savedPlanSelect.value = rev.id;
+    await openSavedPlan(firstPlan, rev.id);
+  } else {
+    planEmpty.hidden = false;
+    el('plan-meta').textContent = 'PDF · DWG · DXF';
+  }
+}
+
+function setViewMode(mode: ViewMode): void {
+  workspaceEl.dataset.viewMode = mode;
+  try {
+    localStorage.setItem(VIEW_MODE_KEY, mode);
+  } catch {
+    // ignorar si storage no disponible
+  }
+  for (const btn of viewModeButtons) {
+    const active = btn.dataset.viewMode === mode;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  requestAnimationFrame(() => {
+    window.dispatchEvent(new Event('resize'));
+  });
+}
+
+function fillPlanSelect(
+  select: HTMLSelectElement,
+  options: Array<{ value: string; label: string }>,
+  preferred: string,
+): void {
+  const values = new Set(options.map((o) => o.value));
+  // Valor heredado que no está en el catálogo: se muestra para no perderlo silenciosamente
+  if (preferred && !values.has(preferred)) options = [...options, { value: preferred, label: `${preferred} (no está en el catálogo)` }];
+  select.replaceChildren();
+  for (const o of options) {
+    const opt = document.createElement('option');
+    opt.value = o.value;
+    opt.textContent = o.label;
+    select.append(opt);
+  }
+  select.value = preferred;
+}
+
+function renderPlanSelects(): void {
+  const catalog = planCatalog ?? { disciplines: [], levels: [] };
+  const levelOptions = [{ value: '', label: 'Sin nivel' }, ...catalog.levels.map((l) => ({ value: l.name, label: l.name }))];
+  const discOptions = catalog.disciplines.map((d) => ({ value: d.name, label: d.name }));
+  const prevStorey = uploadPlanStorey.value;
+  const prevFolder = uploadPlanFolder.value;
+  fillPlanSelect(uploadPlanStorey, levelOptions, levelOptions.some((o) => o.value === prevStorey) ? prevStorey : '');
+  const folderDefault = discOptions.some((o) => o.value === 'General') ? 'General' : discOptions[0]?.value ?? '';
+  fillPlanSelect(uploadPlanFolder, discOptions, discOptions.some((o) => o.value === prevFolder) ? prevFolder : folderDefault);
+}
+
+async function loadPlanCatalog(projectId: string): Promise<void> {
+  try {
+    planCatalog = await api.planCatalog(projectId);
+  } catch {
+    planCatalog = { disciplines: [], levels: [] };
+  }
+  renderPlanSelects();
+  renderCatalogPanel();
+}
+
+async function refreshProjectDocuments(projectId: string): Promise<void> {
+  const docsRes = await api.listDocuments(projectId);
+  projectDocuments = docsRes.documents;
+  renderDocumentSelectors();
+}
+
+function openPlanEditModal(doc: ProjectDocument): void {
+  if (!planCatalog) return;
+  planEditDocId = doc.id;
+  peTitle.textContent = doc.title;
+  fillPlanSelect(
+    peStorey,
+    [{ value: '', label: 'Sin nivel' }, ...planCatalog.levels.map((l) => ({ value: l.name, label: l.name }))],
+    doc.storey,
+  );
+  fillPlanSelect(
+    peDiscipline,
+    planCatalog.disciplines.map((d) => ({ value: d.name, label: d.name })),
+    doc.discipline,
+  );
+  peError.hidden = true;
+  planEditModal.hidden = false;
+}
+
+closePlanEdit.addEventListener('click', () => {
+  planEditModal.hidden = true;
+});
+planEditModal.addEventListener('click', (e) => {
+  if (e.target === planEditModal) planEditModal.hidden = true;
+});
+planEditForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!activeProjectId || !planEditDocId) return;
+  peError.hidden = true;
+  try {
+    await api.updateDocument(activeProjectId, planEditDocId, {
+      storey: peStorey.value,
+      discipline: peDiscipline.value,
+    });
+    await refreshProjectDocuments(activeProjectId);
+    planEditModal.hidden = true;
+    flashStatus('Plano actualizado');
+  } catch (e) {
+    peError.textContent = e instanceof Error ? e.message : 'No se pudo guardar el plano.';
+    peError.hidden = false;
+  }
+});
+
+function renderCatalogPanel(): void {
+  const canManage = Boolean(activeAccess?.isAdmin);
+  const cat = planCatalog ?? { disciplines: [], levels: [] };
+  renderCatalogList(catDiscList, cat.disciplines.map((d) => ({ id: d.id, name: d.name })), canManage, 'disc');
+  renderCatalogList(catLevelList, cat.levels.map((l) => ({ id: l.id, name: l.name })), canManage, 'level');
+  catDiscForm.hidden = !canManage;
+  catLevelForm.hidden = !canManage;
+}
+
+function renderCatalogList(
+  list: HTMLUListElement,
+  items: Array<{ id: string; name: string }>,
+  canManage: boolean,
+  kind: 'disc' | 'level',
+): void {
+  list.replaceChildren();
+  if (items.length === 0) {
+    const li = document.createElement('li');
+    li.className = 'incid-muted';
+    li.textContent = 'Sin elementos.';
+    list.append(li);
+    return;
+  }
+  for (const item of items) {
+    const li = document.createElement('li');
+    li.className = 'catalog-item';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'filter-input';
+    input.maxLength = 80;
+    input.value = item.name;
+    input.disabled = !canManage;
+    input.setAttribute('aria-label', kind === 'disc' ? 'Nombre de disciplina' : 'Nombre de nivel');
+    input.addEventListener('change', async () => {
+      const name = input.value.trim();
+      if (!activeProjectId || !name || name === item.name) {
+        input.value = item.name;
+        return;
+      }
+      try {
+        planCatalog =
+          kind === 'disc'
+            ? await api.updatePlanDiscipline(activeProjectId, item.id, { name })
+            : await api.updatePlanLevel(activeProjectId, item.id, name);
+        await refreshProjectDocuments(activeProjectId);
+        renderPlanSelects();
+        renderCatalogPanel();
+        catError.hidden = true;
+      } catch (e) {
+        input.value = item.name;
+        catError.textContent = e instanceof Error ? e.message : 'No se pudo renombrar.';
+        catError.hidden = false;
+      }
+    });
+    li.append(input);
+
+    if (canManage) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'icon-btn';
+      del.setAttribute('aria-label', `Eliminar ${item.name}`);
+      del.textContent = '✕';
+      del.addEventListener('click', async () => {
+        if (!activeProjectId) return;
+        try {
+          planCatalog =
+            kind === 'disc'
+              ? await api.deletePlanDiscipline(activeProjectId, item.id)
+              : await api.deletePlanLevel(activeProjectId, item.id);
+          renderPlanSelects();
+          renderCatalogPanel();
+          catError.hidden = true;
+        } catch (e) {
+          catError.textContent = e instanceof Error ? e.message : 'No se pudo eliminar.';
+          catError.hidden = false;
+        }
+      });
+      li.append(del);
+    }
+    list.append(li);
+  }
+}
+
+catDiscForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!activeProjectId) return;
+  try {
+    planCatalog = await api.addPlanDiscipline(activeProjectId, catDiscName.value.trim());
+    catDiscName.value = '';
+    renderPlanSelects();
+    renderCatalogPanel();
+    catError.hidden = true;
+  } catch (e) {
+    catError.textContent = e instanceof Error ? e.message : 'No se pudo agregar la disciplina.';
+    catError.hidden = false;
+  }
+});
+
+catLevelForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!activeProjectId) return;
+  try {
+    planCatalog = await api.addPlanLevel(activeProjectId, catLevelName.value.trim());
+    catLevelName.value = '';
+    renderPlanSelects();
+    renderCatalogPanel();
+    catError.hidden = true;
+  } catch (e) {
+    catError.textContent = e instanceof Error ? e.message : 'No se pudo agregar el nivel.';
+    catError.hidden = false;
+  }
+});
+
+function buildPlanListItem(doc: ProjectDocument, canEdit: boolean): HTMLLIElement {
+  const latestRev = doc.revisions[0];
+  const li = document.createElement('li');
+  li.className = 'plans-item';
+  if (latestRev && savedPlanSelect.value === latestRev.id) li.classList.add('is-active');
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'plans-item-btn';
+  btn.title = `${doc.title}${latestRev ? ` (${latestRev.label})` : ''}`;
+  btn.textContent = doc.title;
+  btn.addEventListener('click', () => {
+    if (!latestRev) return;
+    savedPlanSelect.value = latestRev.id;
+    void openSavedPlan(doc, latestRev.id);
+    renderPlansTree();
+  });
+  li.append(btn);
+
+  if (canEdit) {
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'plans-item-edit';
+    edit.title = 'Cambiar nivel o carpeta';
+    edit.textContent = '✎';
+    edit.addEventListener('click', () => openPlanEditModal(doc));
+    li.append(edit);
+  }
+  return li;
+}
+
+function renderPlansTree(): void {
+  const allPlans = projectDocuments.filter((d) => d.kind === 'plan_2d');
+
+  const q = plansSearch.value.trim().toLowerCase();
+  const plans = q
+    ? allPlans.filter(
+        (d) =>
+          d.title.toLowerCase().includes(q) ||
+          d.discipline.toLowerCase().includes(q) ||
+          d.storey.toLowerCase().includes(q),
+      )
+    : allPlans;
+
+  plansTree.replaceChildren();
+  if (plans.length === 0) {
+    const p = document.createElement('p');
+    p.className = 'incid-muted';
+    p.textContent = allPlans.length === 0 ? 'Aún no hay planos en esta obra.' : 'Sin coincidencias.';
+    plansTree.append(p);
+    return;
+  }
+
+  const canEdit = Boolean(activeAccess && (activeAccess.isAdmin || activeAccess.permissions.canUploadDocuments));
+
+  if (plansGroupMode === 'storey') {
+    const byStorey = new Map<string, Map<string, ProjectDocument[]>>();
+    for (const d of plans) {
+      const sKey = d.storey.trim() || 'Sin nivel';
+      const fKey = d.discipline.trim() || 'General';
+      let fMap = byStorey.get(sKey);
+      if (!fMap) {
+        fMap = new Map();
+        byStorey.set(sKey, fMap);
+      }
+      const list = fMap.get(fKey) ?? [];
+      list.push(d);
+      fMap.set(fKey, list);
+    }
+    const sortedStoreys = Array.from(byStorey.keys()).sort((a, b) => {
+      if (a === 'Sin nivel') return 1;
+      if (b === 'Sin nivel') return -1;
+      return a.localeCompare(b, 'es');
+    });
+    for (const sKey of sortedStoreys) {
+      const fMap = byStorey.get(sKey)!;
+      const total = Array.from(fMap.values()).reduce((acc, arr) => acc + arr.length, 0);
+      const det = document.createElement('details');
+      det.className = 'plans-group';
+      det.open = true;
+      const sum = document.createElement('summary');
+      sum.textContent = `${sKey} (${total})`;
+      det.append(sum);
+
+      for (const fKey of Array.from(fMap.keys()).sort((a, b) => a.localeCompare(b, 'es'))) {
+        const sub = document.createElement('details');
+        sub.className = 'plans-subgroup';
+        sub.open = true;
+        const subSum = document.createElement('summary');
+        subSum.textContent = `${fKey} (${fMap.get(fKey)!.length})`;
+        const ul = document.createElement('ul');
+        ul.className = 'plans-list';
+        for (const doc of fMap.get(fKey)!) ul.append(buildPlanListItem(doc, canEdit));
+        sub.append(subSum, ul);
+        det.append(sub);
+      }
+      plansTree.append(det);
+    }
+  } else {
+    const byFolder = new Map<string, ProjectDocument[]>();
+    for (const d of plans) {
+      const fKey = d.discipline.trim() || 'General';
+      const list = byFolder.get(fKey) ?? [];
+      list.push(d);
+      byFolder.set(fKey, list);
+    }
+    for (const fKey of Array.from(byFolder.keys()).sort((a, b) => a.localeCompare(b, 'es'))) {
+      const list = byFolder.get(fKey)!;
+      const det = document.createElement('details');
+      det.className = 'plans-group';
+      det.open = true;
+      const sum = document.createElement('summary');
+      sum.textContent = `${fKey} (${list.length})`;
+      const ul = document.createElement('ul');
+      ul.className = 'plans-list';
+      for (const doc of list) ul.append(buildPlanListItem(doc, canEdit));
+      det.append(sum, ul);
+      plansTree.append(det);
+    }
+  }
+}
+
+function renderDocumentSelectors(): void {
+  const models = projectDocuments.filter((d) => d.kind === 'model_ifc');
+  savedIfcSelect.replaceChildren();
+  if (models.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Sin modelos IFC guardados';
+    savedIfcSelect.append(opt);
+  } else {
+    for (const doc of models) {
+      for (const rev of doc.revisions) {
+        const opt = document.createElement('option');
+        opt.value = rev.id;
+        opt.textContent = `${doc.title} (${rev.label})`;
+        savedIfcSelect.append(opt);
+      }
+    }
+  }
+
+  const plans = projectDocuments.filter((d) => d.kind === 'plan_2d');
+  savedPlanSelect.replaceChildren();
+  if (plans.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Sin planos 2D guardados';
+    savedPlanSelect.append(opt);
+  } else {
+    for (const doc of plans) {
+      for (const rev of doc.revisions) {
+        const opt = document.createElement('option');
+        opt.value = rev.id;
+        opt.textContent = `${doc.title} (${rev.label}) · ${doc.format.toUpperCase()}`;
+        savedPlanSelect.append(opt);
+      }
+    }
+  }
+  renderPlansTree();
+}
+
+async function openSavedIfc(doc: ProjectDocument, revisionId: string): Promise<void> {
+  if (!activeProjectId) return;
+  const rev = doc.revisions.find((r) => r.id === revisionId);
+  if (!rev) return;
+  ifcStatus.textContent = `Descargando ${rev.filename} (${rev.label})…`;
+  try {
+    const file = await api.downloadRevisionFile(activeProjectId, rev.id, rev.filename);
+    await loadIfcFileIntoViewer(file, rev.id, `${doc.title} (${rev.label})`);
+  } catch (e) {
+    ifcStatus.textContent = e instanceof Error ? e.message : 'No se pudo cargar el IFC guardado.';
+  }
+}
+
+async function loadIfcFileIntoViewer(file: File, revisionId: string | null, displayLabel: string): Promise<void> {
+  ifcViewer.setLookMode(false);
+  lookMode.setAttribute('aria-pressed', 'false');
+  lookMode.textContent = 'Mirar 360°';
+  modelHint.textContent = orbitHint;
+  ifcStatus.textContent = 'Cargando geometría 3D…';
+  try {
+    const elementsCount = await ifcViewer.open(file);
+    modelEmpty.hidden = true;
+    el('ifc-name').textContent = displayLabel;
+    el('ifc-count').textContent = `${elementsCount} elementos`;
+    lookMode.disabled = false;
+    toggleFiltersBtn.disabled = false;
+    copyViewLinkBtn.disabled = false;
+    incidenciasToggle.disabled = false;
+    modelLoaded = true;
+    currentFileName = file.name;
+    currentDocumentRevisionId = revisionId;
+    currentRevision = revisionId ?? `${file.name}|${file.size}|${file.lastModified}`;
+
+    const fromHash = decodeFilterFromHash(window.location.hash);
+    filterState = fromHash
+      ? { ...createEmptyFilterState(), ...fromHash }
+      : createEmptyFilterState();
+    syncControlsFromState();
+    renderSavedFilters();
+    applyFilters();
+    refreshMarks();
+    renderIncidList();
+    ifcStatus.textContent = '';
+  } catch (error) {
+    ifcStatus.textContent = error instanceof Error ? error.message : 'No se pudo abrir el IFC.';
+    modelLoaded = false;
+    modelEmpty.hidden = false;
+  }
+}
+
+async function openSavedPlan(doc: ProjectDocument, revisionId: string): Promise<void> {
+  if (!activeProjectId) return;
+  const rev = doc.revisions.find((r) => r.id === revisionId);
+  if (!rev) return;
+  planStatus.textContent = `Descargando ${rev.filename}…`;
+  try {
+    const file = await api.downloadRevisionFile(activeProjectId, rev.id, rev.filename);
+    await loadPlanFileIntoViewer(file);
+  } catch (e) {
+    planStatus.textContent = e instanceof Error ? e.message : 'No se pudo cargar el plano guardado.';
+  }
+}
+
+async function loadPlanFileIntoViewer(file: File): Promise<void> {
+  const extension = file.name.split('.').pop()?.toLowerCase();
+  planStatus.textContent = 'Cargando plano…';
+  try {
+    if (extension === 'pdf') {
+      cadCanvas.hidden = true;
+      pdfCanvas.hidden = false;
+      pdfControls.hidden = false;
+      cadHint.hidden = true;
+      await pdfViewer.open(file);
+    } else if (extension === 'dwg' || extension === 'dxf') {
+      pdfCanvas.hidden = true;
+      pdfControls.hidden = true;
+      cadCanvas.hidden = false;
+      cadHint.hidden = false;
+      const { CadViewer } = await import('./cadViewer');
+      cadViewer ??= new CadViewer(cadCanvas);
+      await cadViewer.open(file);
+      el('plan-meta').textContent = extension.toUpperCase();
+    } else {
+      throw new Error('Formato no compatible. Abre un PDF, DWG o DXF.');
+    }
+    planEmpty.hidden = true;
+    el('plan-name').textContent = file.name;
+    planStatus.textContent = '';
+  } catch (error) {
+    planStatus.textContent = error instanceof Error ? error.message : 'No se pudo abrir el plano.';
+  }
+}
+
+// ---------- Filtros BIM ----------
 
 function getFieldLabel(field: string): string {
   if (field === FIELD_TYPE) return 'Tipo IFC';
@@ -422,7 +1347,7 @@ function renderSavedFilters(): void {
   savedFiltersList.replaceChildren();
   if (savedFilters.length === 0) {
     const empty = document.createElement('li');
-    empty.textContent = 'Sin filtros guardados';
+    empty.textContent = 'Sin filtros guardados en esta obra';
     savedFiltersList.append(empty);
     return;
   }
@@ -431,30 +1356,37 @@ function renderSavedFilters(): void {
     const applyBtn = document.createElement('button');
     applyBtn.type = 'button';
     applyBtn.className = 'saved-apply';
-    applyBtn.textContent = item.name;
+    const groupName = item.groupId ? projectGroups.find((g) => g.id === item.groupId)?.name : null;
+    const scopeTag = groupName ? `Grupo: ${groupName}` : SCOPE_LABEL[item.scope];
+    applyBtn.textContent = `${item.name} (${scopeTag})`;
     applyBtn.addEventListener('click', () => {
       filterState = {
         ...createEmptyFilterState(),
         ...item.state,
-        types: [...item.state.types],
-        storeys: [...item.state.storeys],
-        rules: item.state.rules.map((r) => ({ ...r })),
+        types: [...(item.state.types ?? [])],
+        storeys: [...(item.state.storeys ?? [])],
+        rules: (item.state.rules ?? []).map((r) => ({ ...r })),
       };
       syncControlsFromState();
       applyFilters();
       flashStatus(`Filtro aplicado: ${item.name}`);
     });
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'icon-btn';
-    delBtn.ariaLabel = `Eliminar filtro ${item.name}`;
-    delBtn.textContent = '✕';
-    delBtn.addEventListener('click', () => {
-      savedFilters = savedFilters.filter((f) => f.id !== item.id);
-      saveSavedFilters(savedFilters);
-      renderSavedFilters();
-    });
-    li.append(applyBtn, delBtn);
+    li.append(applyBtn);
+
+    if (currentUser && (item.ownerId === currentUser.id || activeAccess?.isAdmin)) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'icon-btn';
+      delBtn.ariaLabel = `Eliminar filtro ${item.name}`;
+      delBtn.textContent = '✕';
+      delBtn.addEventListener('click', async () => {
+        if (!activeProjectId) return;
+        await api.deleteFilter(activeProjectId, item.id);
+        savedFilters = savedFilters.filter((f) => f.id !== item.id);
+        renderSavedFilters();
+      });
+      li.append(delBtn);
+    }
     savedFiltersList.append(li);
   }
 }
@@ -512,7 +1444,7 @@ function applyFilters(): void {
   }
 
   const hash = encodeFilterToHash(filterState);
-  if (window.location.hash !== hash) {
+  if (window.location.hash !== hash && !window.location.hash.includes('invite=')) {
     window.history.replaceState(null, '', hash || window.location.pathname + window.location.search);
   }
 }
@@ -544,7 +1476,7 @@ async function copyViewLink(): Promise<void> {
   }
 }
 
-// ---------- Incidencias ----------
+// ---------- Incidencias (persistidas en BDD) ----------
 
 type IncidView = 'list' | 'form' | 'detail';
 
@@ -602,15 +1534,15 @@ function renderIncidList(): void {
   fillSelect(incidFNivel, uniq(incidencias.map((i) => i.elemento?.nivel ?? '').filter(Boolean)), 'Todos los niveles', keep.nivel);
 
   const lista = filtrarIncidencias(incidencias, filtroIncidActual())
-    .sort((a, b) => b.creadaEn.localeCompare(a.creadaEn));
+    .sort((a, b) => b.creadaEn.localeCompare(a.creadaEn)) as ServerIncidencia[];
 
   incidList.replaceChildren();
   if (lista.length === 0) {
     const empty = document.createElement('li');
     empty.className = 'incid-muted';
     empty.textContent = incidencias.length === 0
-      ? 'Aún no hay incidencias. Selecciona un elemento y crea la primera.'
-      : 'Ninguna incidencia coincide con los filtros.';
+      ? 'Aún no hay incidencias en esta obra.'
+      : 'Ningún registro coincide con los filtros.';
     incidList.append(empty);
   }
 
@@ -637,14 +1569,14 @@ function renderIncidList(): void {
     const meta = document.createElement('div');
     meta.className = 'incid-item-meta';
     const partes = [
-      inc.responsable ? `Resp.: ${inc.responsable}` : 'Sin responsable',
+      inc.responsable ? `Resp.: ${inc.responsable}` : 'Sin asignar',
       inc.plazo ? `Plazo ${inc.plazo}` : '',
       inc.elemento?.nivel ?? '',
     ].filter(Boolean);
     meta.textContent = partes.join(' · ');
 
     li.append(top, title, meta);
-    if (currentRevision && inc.revision !== currentRevision) {
+    if (currentRevision && inc.revision && inc.revision !== currentRevision) {
       const warn = document.createElement('span');
       warn.className = 'incid-badge incid-badge-warn';
       warn.textContent = 'Otra revisión del IFC';
@@ -662,26 +1594,28 @@ function renderIncidList(): void {
     incidList.append(li);
   }
 
-  incidenciasSummary.textContent = `${lista.length} de ${incidencias.length} incidencias`;
+  incidenciasSummary.textContent = `${lista.length} de ${incidencias.length} registros`;
+  incidenciasToggle.textContent = incidencias.length > 0 ? `Incidencias (${incidencias.length})` : 'Incidencias';
 }
 
 function openForm(): void {
-  if (!modelLoaded) return;
   const sel = currentSelection;
   formContext = {
     elemento: sel
       ? { expressId: sel.expressId, globalId: sel.globalId, nombre: sel.name, tipoIfc: sel.type, nivel: sel.storey }
       : null,
-    vista: ifcViewer.getViewpoint(),
+    vista: modelLoaded ? ifcViewer.getViewpoint() : null,
   };
   formElemento.textContent = sel
     ? `${sel.name} · ${sel.type} · ${sel.storey}`
-    : 'Sin elemento seleccionado: la incidencia quedará asociada solo a la vista actual.';
+    : modelLoaded
+      ? 'Sin elemento seleccionado: se guardará la vista actual.'
+      : 'Sin modelo abierto: se guardará a nivel de obra.';
 
+  formRecordType.value = 'incidencia';
   formTitulo.value = '';
   formDescripcion.value = '';
   formPrioridad.value = 'media';
-  formResponsable.value = '';
   formPlazo.value = '';
   formError.hidden = true;
   formError.textContent = '';
@@ -695,11 +1629,28 @@ function openForm(): void {
   }
   formDisciplina.value = 'Arquitectura';
 
-  responsablesList.replaceChildren();
-  for (const r of uniq(incidencias.map((i) => i.responsable).filter(Boolean))) {
+  formGroup.replaceChildren();
+  const noGroup = document.createElement('option');
+  noGroup.value = '';
+  noGroup.textContent = 'Sin grupo asignado';
+  formGroup.append(noGroup);
+  for (const g of projectGroups) {
     const opt = document.createElement('option');
-    opt.value = r;
-    responsablesList.append(opt);
+    opt.value = g.id;
+    opt.textContent = g.name;
+    formGroup.append(opt);
+  }
+
+  formUser.replaceChildren();
+  const noUser = document.createElement('option');
+  noUser.value = '';
+  noUser.textContent = 'Sin usuario específico';
+  formUser.append(noUser);
+  for (const u of projectMembers) {
+    const opt = document.createElement('option');
+    opt.value = u.id;
+    opt.textContent = u.status === 'invited' ? `${u.fullName} (Invitado)` : u.fullName;
+    formUser.append(opt);
   }
 
   openIncidDrawer('form');
@@ -718,12 +1669,12 @@ function renderDetail(error = '', textoPrevio = ''): void {
   if (!inc) {
     const p = document.createElement('p');
     p.className = 'incid-muted';
-    p.textContent = 'La incidencia ya no existe.';
+    p.textContent = 'El registro ya no existe.';
     detailContent.append(p);
     return;
   }
 
-  const rol = currentRol();
+  const rol = effectiveRol();
 
   const head = document.createElement('div');
   const codeBadge = document.createElement('span');
@@ -754,15 +1705,20 @@ function renderDetail(error = '', textoPrevio = ''): void {
     detailContent.append(desc);
   }
 
+  const groupName = inc.assignedGroupId
+    ? projectGroups.find((g) => g.id === inc.assignedGroupId)?.name ?? ''
+    : '';
+
   const grid = document.createElement('dl');
   grid.className = 'incid-meta-grid';
   const metaRows: Array<[string, string]> = [
-    ['Responsable', inc.responsable || 'Sin asignar'],
+    ['Responsable', inc.responsable || groupName || 'Sin asignar'],
+    ['Grupo', groupName || '—'],
     ['Plazo', inc.plazo ?? 'Sin plazo'],
     ['Elemento', inc.elemento ? `${inc.elemento.nombre} (${inc.elemento.tipoIfc})` : 'Sin elemento'],
     ['Nivel', inc.elemento?.nivel ?? '—'],
     ['GlobalId', inc.elemento?.globalId || '—'],
-    ['Revisión', inc.archivo || inc.revision],
+    ['Archivo', inc.archivo || '—'],
     ['Creada', `${fechaLocal(inc.creadaEn)} por ${inc.creadaPor}`],
   ];
   for (const [k, v] of metaRows) {
@@ -774,21 +1730,71 @@ function renderDetail(error = '', textoPrevio = ''): void {
   }
   detailContent.append(grid);
 
-  if (currentRevision && inc.revision !== currentRevision) {
-    const warn = document.createElement('p');
-    warn.className = 'incid-error';
-    warn.textContent = 'Esta incidencia se creó en otra revisión del IFC. La vista guardada puede no coincidir con el modelo abierto.';
-    detailContent.append(warn);
+  if (inc.vista || inc.elemento) {
+    const verBtn = document.createElement('button');
+    verBtn.type = 'button';
+    verBtn.className = 'mini-btn';
+    verBtn.textContent = 'Ver en modelo';
+    verBtn.disabled = !modelLoaded;
+    verBtn.addEventListener('click', () => verEnModelo(inc));
+    detailContent.append(verBtn);
   }
 
-  const verBtn = document.createElement('button');
-  verBtn.type = 'button';
-  verBtn.className = 'mini-btn';
-  verBtn.textContent = 'Ver en modelo';
-  verBtn.disabled = !modelLoaded;
-  verBtn.addEventListener('click', () => verEnModelo(inc));
-  detailContent.append(verBtn);
+  // Adjuntos / Fotos
+  const attBox = document.createElement('div');
+  attBox.className = 'attachments-box';
+  const attLabel = document.createElement('span');
+  attLabel.className = 'filter-label';
+  attLabel.textContent = `Fotos y adjuntos (${inc.adjuntos.length})`;
+  attBox.append(attLabel);
 
+  if (inc.adjuntos.length > 0) {
+    const list = document.createElement('div');
+    list.className = 'attachments-list';
+    for (const att of inc.adjuntos) {
+      const a = document.createElement('a');
+      a.href = att.url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      if (att.mimeType.startsWith('image/')) {
+        const img = document.createElement('img');
+        img.src = att.url;
+        img.alt = att.filename;
+        img.className = 'attachment-thumb';
+        a.append(img);
+      } else {
+        a.className = 'attachment-link';
+        a.textContent = att.filename;
+      }
+      list.append(a);
+    }
+    attBox.append(list);
+  }
+
+  const uploadAttLabel = document.createElement('label');
+  uploadAttLabel.className = 'mini-btn';
+  uploadAttLabel.textContent = '+ Adjuntar foto o archivo';
+  const uploadAttInput = document.createElement('input');
+  uploadAttInput.type = 'file';
+  uploadAttInput.accept = 'image/*,.pdf';
+  uploadAttInput.className = 'visually-hidden';
+  uploadAttInput.addEventListener('change', async () => {
+    const f = uploadAttInput.files?.[0];
+    if (!f || !activeProjectId) return;
+    try {
+      const { attachment } = await api.uploadIssueAttachment(activeProjectId, inc.id, f);
+      inc.adjuntos = [...inc.adjuntos, attachment];
+      renderDetail();
+      flashStatus(`Adjunto subido: ${f.name}`);
+    } catch (e) {
+      renderDetail(e instanceof Error ? e.message : 'No se pudo subir el adjunto.');
+    }
+  });
+  uploadAttLabel.append(uploadAttInput);
+  attBox.append(uploadAttLabel);
+  detailContent.append(attBox);
+
+  // Acciones según rol real
   const acciones = accionesDisponibles(inc, rol);
   const texto = document.createElement('textarea');
   texto.className = 'filter-input';
@@ -805,24 +1811,17 @@ function renderDetail(error = '', textoPrevio = ''): void {
     detailContent.append(err);
   }
 
-  if (acciones.length === 0) {
-    const none = document.createElement('p');
-    none.className = 'incid-muted';
-    none.textContent = `Sin acciones para ${rol === 'revisor' ? 'revisor' : 'responsable'} en estado «${ESTADO_LABEL[inc.estado]}». Cambia el rol en la parte superior para ver otras acciones.`;
-    detailContent.append(none);
-  } else {
-    const row = document.createElement('div');
-    row.className = 'incid-actions';
-    for (const accion of acciones) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = accion === 'comentar' ? 'mini-btn' : 'mini-btn mini-btn-primary';
-      btn.textContent = ACCIONES[accion].label;
-      btn.addEventListener('click', () => ejecutarAccion(inc.id, accion, texto.value));
-      row.append(btn);
-    }
-    detailContent.append(row);
+  const row = document.createElement('div');
+  row.className = 'incid-actions';
+  for (const accion of acciones) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = accion === 'comentar' ? 'mini-btn' : 'mini-btn mini-btn-primary';
+    btn.textContent = ACCIONES[accion].label;
+    btn.addEventListener('click', () => void ejecutarAccion(inc.id, accion, texto.value));
+    row.append(btn);
   }
+  detailContent.append(row);
 
   const histTitle = document.createElement('span');
   histTitle.className = 'filter-label';
@@ -835,7 +1834,7 @@ function renderDetail(error = '', textoPrevio = ''): void {
     time.textContent = `${fechaLocal(ev.fecha)} · ${ev.autor}`;
     li.append(time);
     let linea = '';
-    if (ev.tipo === 'creada') linea = 'Incidencia creada';
+    if (ev.tipo === 'creada') linea = 'Registro creado';
     else if (ev.tipo === 'comentario') linea = `Comentario: ${ev.texto ?? ''}`;
     else if (ev.accion) {
       const nombre = ACCIONES[ev.accion].label;
@@ -848,17 +1847,15 @@ function renderDetail(error = '', textoPrevio = ''): void {
   detailContent.append(histTitle, hist);
 }
 
-function ejecutarAccion(id: string, accion: IncidenciaAccion, texto: string): void {
-  const inc = incidencias.find((i) => i.id === id);
-  if (!inc) return;
+async function ejecutarAccion(id: string, accion: IncidenciaAccion, texto: string): Promise<void> {
+  if (!activeProjectId) return;
   try {
-    const actualizada = aplicarAccion(inc, accion, currentRol(), currentAutor(), texto);
-    incidencias = incidencias.map((i) => (i.id === id ? actualizada : i));
-    persistIncidencias();
+    const { issue } = await api.applyIssueAction(activeProjectId, id, accion, texto);
+    incidencias = incidencias.map((i) => (i.id === id ? issue : i));
     refreshMarks();
     renderIncidList();
     renderDetail();
-    flashStatus(`${inc.codigo}: ${ACCIONES[accion].label}`);
+    flashStatus(`${issue.codigo}: ${ACCIONES[accion].label}`);
   } catch (error) {
     renderDetail(error instanceof Error ? error.message : 'No se pudo aplicar la acción.', texto);
   }
@@ -881,9 +1878,6 @@ function verEnModelo(inc: Incidencia): void {
     }
     ifcViewer.selectByExpressId(id);
   }
-  if (currentRevision && inc.revision !== currentRevision) {
-    flashStatus('Incidencia creada en otra revisión: la vista puede no coincidir.');
-  }
 }
 
 function exportarCsv(): void {
@@ -892,39 +1886,214 @@ function exportarCsv(): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `incidencias-${(currentFileName || 'visor').replace(/\.ifc$/i, '')}.csv`;
+  a.download = `incidencias-${(currentFileName || 'obra').replace(/\.ifc$/i, '')}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
 
-formSave.addEventListener('click', () => {
-  if (!formContext) return;
+// ---------- Eventos ----------
+
+loginForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  loginError.hidden = true;
   try {
-    const nueva = crearIncidencia(
-      {
-        titulo: formTitulo.value,
-        descripcion: formDescripcion.value,
-        disciplina: formDisciplina.value,
-        prioridad: formPrioridad.value as IncidenciaPrioridad,
-        responsable: formResponsable.value,
-        plazo: formPlazo.value || null,
-        creadaPor: currentAutor(),
-        revision: currentRevision,
-        archivo: currentFileName,
-        elemento: formContext.elemento,
-        vista: formContext.vista,
+    const { user } = await api.login(loginEmail.value, loginPassword.value);
+    loginPassword.value = '';
+    await onAuthenticated(user);
+  } catch (e) {
+    loginError.textContent = e instanceof Error ? e.message : 'Error al iniciar sesión.';
+    loginError.hidden = false;
+  }
+});
+
+inviteForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!activeInviteToken) return;
+  inviteError.hidden = true;
+  try {
+    const res = await api.acceptInvite(activeInviteToken, inviteName.value, invitePassword.value);
+    activeInviteToken = null;
+    window.history.replaceState(null, '', window.location.pathname);
+    await onAuthenticated(res.user, res.projectId);
+    flashStatus('¡Bienvenido! Invitación aceptada.');
+  } catch (e) {
+    inviteError.textContent = e instanceof Error ? e.message : 'No se pudo aceptar la invitación.';
+    inviteError.hidden = false;
+  }
+});
+
+logoutBtn.addEventListener('click', async () => {
+  await api.logout();
+  showLogin();
+});
+
+projectSelect.addEventListener('change', () => {
+  if (projectSelect.value) void enterProject(projectSelect.value);
+});
+
+openHubBtn.addEventListener('click', () => void showProjectsHub(true));
+hubSearch.addEventListener('input', renderProjectsHub);
+hubNewProjectBtn.addEventListener('click', () => openSettings('nueva-obra'));
+
+openSettingsBtn.addEventListener('click', () => openSettings('obra'));
+closeSettingsModal.addEventListener('click', () => {
+  settingsModal.hidden = true;
+});
+settingsModal.addEventListener('click', (e) => {
+  if (e.target === settingsModal) settingsModal.hidden = true;
+});
+for (const btn of settingsTabs) {
+  btn.addEventListener('click', () => showSettingsTab(btn.dataset.settingsTab as SettingsTab));
+}
+
+editProjectForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!activeProjectId) return;
+  epError.hidden = true;
+  try {
+    const { project: updated } = await api.updateProject(activeProjectId, {
+      name: epName.value,
+      code: epCode.value,
+      description: epDesc.value,
+    });
+    projects = projects.map((p) => (p.id === updated.id ? { ...p, ...updated } : p));
+    renderProjectSelect();
+    await selectProject(updated.id);
+    renderObraPanel();
+    flashStatus(`Obra actualizada: ${updated.name}`);
+  } catch (e) {
+    epError.textContent = e instanceof Error ? e.message : 'No se pudo guardar la obra.';
+    epError.hidden = false;
+  }
+});
+
+newProjectForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  projError.hidden = true;
+  try {
+    const { project } = await api.createProject(projName.value, projCode.value, projDesc.value);
+    projects = [project, ...projects];
+    renderProjectSelect();
+    newProjectForm.reset();
+    settingsModal.hidden = true;
+    await enterProject(project.id);
+    flashStatus(`Obra creada: ${project.name}`);
+  } catch (e) {
+    projError.textContent = e instanceof Error ? e.message : 'No se pudo crear la obra.';
+    projError.hidden = false;
+  }
+});
+
+savedIfcSelect.addEventListener('change', () => {
+  const revId = savedIfcSelect.value;
+  if (!revId) return;
+  const doc = projectDocuments.find((d) => d.revisions.some((r) => r.id === revId));
+  if (doc) void openSavedIfc(doc, revId);
+});
+
+savedPlanSelect.addEventListener('change', () => {
+  const revId = savedPlanSelect.value;
+  if (!revId) return;
+  const doc = projectDocuments.find((d) => d.revisions.some((r) => r.id === revId));
+  if (doc) void openSavedPlan(doc, revId);
+  renderPlansTree();
+});
+
+for (const btn of viewModeButtons) {
+  btn.addEventListener('click', () => setViewMode(btn.dataset.viewMode as ViewMode));
+}
+const savedViewMode = localStorage.getItem(VIEW_MODE_KEY);
+setViewMode(savedViewMode === '3d' || savedViewMode === '2d' || savedViewMode === 'split' ? savedViewMode : 'split');
+
+togglePlansDrawerBtn.addEventListener('click', () => {
+  const open = plansDrawer.hidden;
+  plansDrawer.hidden = !open;
+  togglePlansDrawerBtn.setAttribute('aria-expanded', String(open));
+  if (open) {
+    renderPlansTree();
+    if (activeProjectId) void loadPlanCatalog(activeProjectId);
+  }
+});
+closePlansDrawerBtn.addEventListener('click', () => {
+  plansDrawer.hidden = true;
+  togglePlansDrawerBtn.setAttribute('aria-expanded', 'false');
+});
+for (const tab of plansTabs) {
+  tab.addEventListener('click', () => {
+    plansGroupMode = tab.dataset.plansGroup === 'discipline' ? 'discipline' : 'storey';
+    for (const t of plansTabs) {
+      const active = t === tab;
+      t.classList.toggle('is-active', active);
+      t.setAttribute('aria-selected', String(active));
+    }
+    renderPlansTree();
+  });
+}
+plansSearch.addEventListener('input', renderPlansTree);
+
+saveFilterScope.addEventListener('change', () => {
+  saveFilterGroup.hidden = saveFilterScope.value !== 'group';
+});
+
+saveFilterBtn.addEventListener('click', async () => {
+  if (!activeProjectId) return;
+  const name = saveFilterName.value.trim();
+  if (!name) return;
+  const scope = saveFilterScope.value as ServerSavedFilter['scope'];
+  try {
+    const { filter } = await api.createFilter(activeProjectId, {
+      name,
+      scope,
+      groupId: scope === 'group' ? saveFilterGroup.value || null : null,
+      state: {
+        search: filterState.search,
+        types: [...filterState.types],
+        storeys: [...filterState.storeys],
+        rules: filterState.rules.map((r) => ({ ...r })),
+        colorizeBy: filterState.colorizeBy,
       },
-      incidencias,
-    );
-    incidencias = [nueva, ...incidencias];
-    persistIncidencias();
+    });
+    savedFilters = [filter, ...savedFilters];
+    saveFilterName.value = '';
+    renderSavedFilters();
+    flashStatus(`Filtro guardado en BDD: ${name}`);
+  } catch (e) {
+    flashStatus(e instanceof Error ? e.message : 'No se pudo guardar el filtro.');
+  }
+});
+
+formSave.addEventListener('click', async () => {
+  if (!formContext || !activeProjectId) return;
+  formError.hidden = true;
+  const selectedUser = projectMembers.find((u) => u.id === formUser.value);
+  const selectedGroup = projectGroups.find((g) => g.id === formGroup.value);
+  const responsable = selectedUser?.fullName ?? selectedGroup?.name ?? '';
+  try {
+    const { issue } = await api.createIssue(activeProjectId, {
+      recordType: formRecordType.value as ServerIncidencia['recordType'],
+      titulo: formTitulo.value,
+      descripcion: formDescripcion.value,
+      disciplina: formDisciplina.value,
+      prioridad: formPrioridad.value as IncidenciaPrioridad,
+      responsable,
+      assignedGroupId: formGroup.value || null,
+      assignedUserId: formUser.value || null,
+      plazo: formPlazo.value || null,
+      documentRevisionId: currentDocumentRevisionId,
+      archivo: currentFileName,
+      revision: currentRevision,
+      elemento: formContext.elemento,
+      vista: formContext.vista,
+    });
+    incidencias = [issue, ...incidencias];
     refreshMarks();
+    renderIncidList();
     formContext = null;
-    flashStatus(`Incidencia ${nueva.codigo} creada`);
-    openDetail(nueva.id);
+    flashStatus(`Guardado en BDD: ${issue.codigo}`);
+    openDetail(issue.id);
   } catch (error) {
     formError.hidden = false;
-    formError.textContent = error instanceof Error ? error.message : 'No se pudo crear la incidencia.';
+    formError.textContent = error instanceof Error ? error.message : 'No se pudo crear el registro.';
   }
 });
 formCancel.addEventListener('click', () => {
@@ -946,9 +2115,6 @@ closeIncidenciasBtn.addEventListener('click', closeIncidDrawer);
 incidNewBtn.addEventListener('click', openForm);
 selCrearBtn.addEventListener('click', () => {
   if (currentSelection) openForm();
-});
-incidRol.addEventListener('change', () => {
-  if (!incidViewDetail.hidden) renderDetail();
 });
 for (const control of [incidSearch, incidFEstado, incidFDisciplina, incidFResponsable, incidFNivel]) {
   control.addEventListener(control === incidSearch ? 'input' : 'change', renderIncidList);
@@ -1013,27 +2179,6 @@ btnClearFilters.addEventListener('click', () => {
   applyFilters();
 });
 
-saveFilterBtn.addEventListener('click', () => {
-  const name = saveFilterName.value.trim();
-  if (!name) return;
-  const entry: SavedFilter = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    name,
-    state: {
-      search: filterState.search,
-      types: [...filterState.types],
-      storeys: [...filterState.storeys],
-      rules: filterState.rules.map((r) => ({ ...r })),
-      colorizeBy: filterState.colorizeBy,
-    },
-  };
-  savedFilters = [entry, ...savedFilters];
-  saveSavedFilters(savedFilters);
-  saveFilterName.value = '';
-  renderSavedFilters();
-  flashStatus(`Filtro guardado: ${name}`);
-});
-
 window.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l' && !copyViewLinkBtn.disabled) {
     const tag = (event.target as HTMLElement | null)?.tagName;
@@ -1065,83 +2210,78 @@ const pdfViewer = new PdfViewer(pdfCanvas, el('plan-area'), (page, pages, zoom) 
 
 ifcInput.addEventListener('change', async () => {
   const file = ifcInput.files?.[0];
-  if (!file) return;
-  ifcViewer.setLookMode(false);
-  lookMode.setAttribute('aria-pressed', 'false');
-  lookMode.textContent = 'Mirar 360°';
-  modelHint.textContent = orbitHint;
-  ifcStatus.textContent = 'Cargando modelo…';
+  if (!file || !activeProjectId) return;
   closeIncidDrawer();
+  ifcStatus.textContent = 'Subiendo y guardando modelo IFC…';
   try {
-    const elementsCount = await ifcViewer.open(file);
-    modelEmpty.hidden = true;
-    el('ifc-name').textContent = file.name;
-    el('ifc-count').textContent = `${elementsCount} elementos`;
-    lookMode.disabled = false;
-    toggleFiltersBtn.disabled = false;
-    copyViewLinkBtn.disabled = false;
-    incidenciasToggle.disabled = false;
-    incidNewBtn.disabled = false;
-    modelLoaded = true;
-    currentFileName = file.name;
-    currentRevision = `${file.name}|${file.size}|${file.lastModified}`;
-
-    const fromHash = decodeFilterFromHash(window.location.hash);
-    filterState = fromHash
-      ? { ...createEmptyFilterState(), ...fromHash }
-      : createEmptyFilterState();
-    syncControlsFromState();
-    renderSavedFilters();
-    applyFilters();
-    refreshMarks();
-    renderIncidList();
-    ifcStatus.textContent = '';
+    const existing = projectDocuments.find((d) => d.kind === 'model_ifc' && d.title === file.name);
+    const uploaded = await api.uploadDocument(activeProjectId, file, {
+      documentId: existing?.id,
+      title: file.name,
+    });
+    const docsRes = await api.listDocuments(activeProjectId);
+    projectDocuments = docsRes.documents;
+    renderDocumentSelectors();
+    savedIfcSelect.value = uploaded.revision.id;
+    await loadIfcFileIntoViewer(file, uploaded.revision.id, `${file.name} (${uploaded.revision.label})`);
+    flashStatus(`Modelo guardado (${uploaded.revision.label})`);
   } catch (error) {
-    ifcStatus.textContent = error instanceof Error ? error.message : 'No se pudo abrir el IFC.';
-    el('ifc-name').textContent = 'Sin modelo';
-    el('ifc-count').textContent = '—';
-    lookMode.disabled = true;
-    toggleFiltersBtn.disabled = true;
-    copyViewLinkBtn.disabled = true;
-    incidenciasToggle.disabled = true;
-    incidNewBtn.disabled = true;
-    modelLoaded = false;
-    currentRevision = '';
-    filterDrawer.hidden = true;
-    modelEmpty.hidden = false;
+    ifcStatus.textContent = error instanceof Error ? error.message : 'No se pudo subir el IFC.';
   }
   ifcInput.value = '';
 });
 
 planInput.addEventListener('change', async () => {
-  const file = planInput.files?.[0];
-  if (!file) return;
-  const extension = file.name.split('.').pop()?.toLowerCase();
-  planStatus.textContent = 'Cargando plano…';
-  try {
-    if (extension === 'pdf') {
-      cadCanvas.hidden = true;
-      pdfCanvas.hidden = false;
-      pdfControls.hidden = false;
-      cadHint.hidden = true;
-      await pdfViewer.open(file);
-    } else if (extension === 'dwg' || extension === 'dxf') {
-      pdfCanvas.hidden = true;
-      pdfControls.hidden = true;
-      cadCanvas.hidden = false;
-      cadHint.hidden = false;
-      const { CadViewer } = await import('./cadViewer');
-      cadViewer ??= new CadViewer(cadCanvas);
-      await cadViewer.open(file);
-      el('plan-meta').textContent = extension.toUpperCase();
-    } else {
-      throw new Error('Formato no compatible. Abre un PDF, DWG o DXF.');
+  const files = Array.from(planInput.files ?? []);
+  if (files.length === 0 || !activeProjectId) return;
+
+  const projectId = activeProjectId;
+  const errors: string[] = [];
+  let lastUploaded: { file: File; revisionId: string; label: string } | null = null;
+  let uploadedCount = 0;
+
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i];
+    planStatus.textContent =
+      files.length > 1 ? `Subiendo plano ${i + 1} de ${files.length}: ${file.name}…` : 'Subiendo y guardando plano…';
+    try {
+      const existing = projectDocuments.find((d) => d.kind === 'plan_2d' && d.title === file.name);
+      const uploaded = await api.uploadDocument(projectId, file, {
+        documentId: existing?.id,
+        title: file.name,
+        discipline: uploadPlanFolder.value.trim() || existing?.discipline || 'General',
+        storey: uploadPlanStorey.value.trim() || existing?.storey || '',
+      });
+      uploadedCount += 1;
+      lastUploaded = { file, revisionId: uploaded.revision.id, label: uploaded.revision.label };
+    } catch (error) {
+      errors.push(`${file.name}: ${error instanceof Error ? error.message : 'error al subir'}`);
     }
-    planEmpty.hidden = true;
-    el('plan-name').textContent = file.name;
-    planStatus.textContent = '';
+  }
+
+  try {
+    const docsRes = await api.listDocuments(projectId);
+    projectDocuments = docsRes.documents;
+    renderDocumentSelectors();
+    if (lastUploaded) {
+      savedPlanSelect.value = lastUploaded.revisionId;
+      await loadPlanFileIntoViewer(lastUploaded.file);
+    }
   } catch (error) {
-    planStatus.textContent = error instanceof Error ? error.message : 'No se pudo abrir el plano.';
+    errors.push(error instanceof Error ? error.message : 'No se pudo actualizar la lista de planos.');
+  }
+
+  if (errors.length > 0) {
+    planStatus.textContent =
+      uploadedCount > 0
+        ? `${uploadedCount} subido(s), ${errors.length} con error: ${errors[0]}`
+        : errors[0];
+  } else if (lastUploaded) {
+    flashStatus(
+      uploadedCount === 1
+        ? `Plano guardado (${lastUploaded.label})`
+        : `${uploadedCount} planos guardados`,
+    );
   }
   planInput.value = '';
 });
@@ -1151,3 +2291,5 @@ prevPage.addEventListener('click', () => void pdfViewer.changePage(-1));
 nextPage.addEventListener('click', () => void pdfViewer.changePage(1));
 zoomOut.addEventListener('click', () => void pdfViewer.changeZoom(1 / 1.25));
 zoomIn.addEventListener('click', () => void pdfViewer.changeZoom(1.25));
+
+void bootstrap();

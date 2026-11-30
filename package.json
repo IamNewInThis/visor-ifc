@@ -5,24 +5,38 @@
   "type": "module",
   "scripts": {
     "postinstall": "node scripts/copy-wasm.mjs",
-    "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build",
+    "dev:web": "vite --host 127.0.0.1",
+    "dev:api": "tsx watch server/index.ts",
+    "dev": "concurrently -n api,web -c cyan,green \"npm run dev:api\" \"npm run dev:web\"",
+    "start": "tsx server/index.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
+    "build": "npm run typecheck && vite build",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/multipart": "^10.1.9",
+    "@fastify/static": "^11.0.0",
     "@mlightcad/cad-simple-viewer": "^1.7.8",
     "@mlightcad/data-model": "^1.15.21",
     "@mlightcad/libredwg-converter": "^3.15.21",
     "@mlightcad/mtext-parser": "^1.5.7",
     "@mlightcad/mtext-renderer": "^0.13.7",
     "@mlightcad/three-renderer": "^1.7.8",
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4",
+    "fastify": "^5.12.8",
     "lodash-es": "^4.17.21",
     "pdfjs-dist": "6.5.438",
     "three": "^0.186.1",
     "web-ifc": "0.0.81"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.11",
     "@types/three": "^0.186.0",
+    "concurrently": "^10.0.7",
+    "tsx": "^4.23.15",
     "typescript": "7.0.2",
     "vite": "8.4.0"
   }
