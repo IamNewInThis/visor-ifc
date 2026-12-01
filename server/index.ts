@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
@@ -19,6 +20,42 @@ const app = Fastify({
   bodyLimit: 20 * 1024 * 1024,
 });
 
+// CORS para app móvil Capacitor (http/https/capacitor://localhost) y desarrollo LAN
+const extraOrigins = new Set(
+  (process.env.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
+
+function isAllowedOrigin(origin: string): boolean {
+  if (extraOrigins.has(origin)) return true;
+  return /^(https?|capacitor):\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/i.test(
+    origin,
+  );
+}
+
+app.addHook('onRequest', async (req, reply) => {
+  const origin = req.headers.origin;
+  if (origin && isAllowedOrigin(origin)) {
+    reply.header('Access-Control-Allow-Origin', origin);
+    reply.header('Vary', 'Origin');
+    reply.header('Access-Control-Allow-Credentials', 'true');
+    reply.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+    reply.header(
+      'Access-Control-Allow-Headers',
+      'Authorization, Content-Type, Range, X-Auth-Mode, X-Client-Id',
+    );
+    reply.header(
+      'Access-Control-Expose-Headers',
+      'Content-Length, Content-Range, Accept-Ranges, ETag',
+    );
+  }
+  if (req.method === 'OPTIONS') {
+    return reply.code(204).send();
+  }
+});
+
 await app.register(cookie);
 await app.register(multipart, {
   limits: {
@@ -27,7 +64,7 @@ await app.register(multipart, {
   },
 });
 
-app.get('/api/health', async () => ({ ok: true }));
+app.get('/api/health', async () => ({ ok: true, serverTime: new Date().toISOString() }));
 
 await app.register(authRoutes);
 await app.register(projectRoutes);
@@ -47,6 +84,16 @@ const host = process.env.HOST ?? '127.0.0.1';
 
 await app.listen({ port, host });
 console.log(`API Visor IFC escuchando en http://${host}:${port}`);
+if (host === '0.0.0.0') {
+  const nets = os.networkInterfaces();
+  for (const entries of Object.values(nets)) {
+    for (const info of entries ?? []) {
+      if (info.family === 'IPv4' && !info.internal) {
+        console.log(`  → Acceso WiFi LAN / móvil: http://${info.address}:${port}`);
+      }
+    }
+  }
+}
 if (seededAdmin) {
   console.log(`Usuario admin inicial creado → correo: ${seededAdmin.email} | contraseña: ${seededAdmin.password}`);
 }

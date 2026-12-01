@@ -166,6 +166,7 @@ export const issues = sqliteTable(
     elementType: text('element_type'),
     storey: text('storey'),
     viewpointJson: text('viewpoint_json'),
+    clientId: text('client_id'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
@@ -182,6 +183,7 @@ export const issueEvents = sqliteTable('issue_events', {
   fromStatus: text('from_status'),
   toStatus: text('to_status'),
   body: text('body'),
+  clientId: text('client_id'),
   createdAt: text('created_at').notNull(),
 });
 
@@ -195,6 +197,7 @@ export const attachments = sqliteTable('attachments', {
   mimeType: text('mime_type').notNull(),
   sizeBytes: integer('size_bytes').notNull(),
   uploadedBy: text('uploaded_by').references(() => users.id, { onDelete: 'set null' }),
+  clientId: text('client_id'),
   createdAt: text('created_at').notNull(),
 });
 

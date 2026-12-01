@@ -44,6 +44,7 @@ import {
 } from './incidencias';
 import {
   api,
+  fetchAuthenticatedMediaUrl,
   type AuthUser,
   type ProjectAccess,
   type ProjectDocument,
@@ -55,6 +56,40 @@ import {
   type PlanCatalog,
 } from './api';
 import { createGroupsModalController } from './groupsUi';
+import { initMobileAndOfflineUi, type MobileTab } from './mobileUi';
+import { capturePhoto, compressImageFile } from './offline/camera';
+import { offlineDb } from './offline/db';
+import {
+  downloadDocumentOffline,
+  formatBytes,
+  getCurrentRevision,
+  getProjectOfflineStats,
+  loadRevisionFromLocal,
+  type DocDownloadStatus,
+} from './offline/downloadManager';
+import { getLocalFileDisplayUrl } from './offline/fileStore';
+import {
+  getCachedUser,
+  getServerUrl,
+  initPlatform,
+  isMobileLayout,
+  isNativeApp,
+  isNetworkError,
+  isOnline,
+  markServerReachable,
+  setAuthToken,
+  setCachedUser,
+  setServerUrl,
+  testServerConnection,
+} from './offline/platform';
+import {
+  bindAutoSync,
+  createIssueWithOfflineSupport,
+  mergeIssuesWithOutbox,
+  queueIssueActionOffline,
+  queueIssueAttachmentOffline,
+  syncOutbox,
+} from './offline/syncEngine';
 
 function el<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -138,9 +173,16 @@ const logoutBtn = el<HTMLButtonElement>('logout-btn');
 const authOverlay = el<HTMLElement>('auth-overlay');
 const authTitle = el<HTMLElement>('auth-title');
 const loginForm = el<HTMLFormElement>('login-form');
+const loginServerBox = el<HTMLElement>('login-server-box');
+const loginServerUrl = el<HTMLInputElement>('login-server-url');
+const loginServerTest = el<HTMLButtonElement>('login-server-test');
+const loginServerStatus = el<HTMLElement>('login-server-status');
 const loginEmail = el<HTMLInputElement>('login-email');
 const loginPassword = el<HTMLInputElement>('login-password');
 const loginError = el<HTMLElement>('login-error');
+const formPhotoCamera = el<HTMLButtonElement>('form-photo-camera');
+const formPhotoGallery = el<HTMLButtonElement>('form-photo-gallery');
+const formPhotosPreview = el<HTMLElement>('form-photos-preview');
 const inviteForm = el<HTMLFormElement>('invite-form');
 const inviteContext = el<HTMLElement>('invite-context');
 const inviteName = el<HTMLInputElement>('invite-name');
@@ -509,9 +551,140 @@ function populateFilterGroupSelect(): void {
   if (projectGroups.some((g) => g.id === prev)) saveFilterGroup.value = prev;
 }
 
+// ---------- Estado Offline & Móvil ----------
+
+let docOfflineStatus = new Map<string, DocDownloadStatus>();
+let hubOfflineSummary = new Map<string, { count: number; bytes: number }>();
+let pendingFormPhotos: Array<{ file: File; previewUrl: string }> = [];
+let detailBlobUrls: string[] = [];
+
+function clearPendingFormPhotos(): void {
+  for (const item of pendingFormPhotos) {
+    URL.revokeObjectURL(item.previewUrl);
+  }
+  pendingFormPhotos = [];
+  formPhotosPreview.replaceChildren();
+  formPhotosPreview.hidden = true;
+}
+
+function renderPendingFormPhotos(): void {
+  formPhotosPreview.replaceChildren();
+  formPhotosPreview.hidden = pendingFormPhotos.length === 0;
+  for (let i = 0; i < pendingFormPhotos.length; i += 1) {
+    const item = pendingFormPhotos[i];
+    const box = document.createElement('div');
+    box.className = 'photo-preview-item';
+    const img = document.createElement('img');
+    img.src = item.previewUrl;
+    img.alt = item.file.name;
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'photo-preview-remove';
+    rm.setAttribute('aria-label', 'Quitar foto');
+    rm.textContent = '✕';
+    rm.addEventListener('click', () => {
+      URL.revokeObjectURL(item.previewUrl);
+      pendingFormPhotos.splice(i, 1);
+      renderPendingFormPhotos();
+    });
+    box.append(img, rm);
+    formPhotosPreview.append(box);
+  }
+}
+
+async function refreshOfflineIndicatorsAndCaches(): Promise<void> {
+  const allDownloads = await offlineDb.listDownloads();
+  const byProj = new Map<string, { count: number; bytes: number }>();
+  for (const rec of allDownloads) {
+    const cur = byProj.get(rec.projectId) ?? { count: 0, bytes: 0 };
+    cur.count += 1;
+    cur.bytes += rec.sizeBytes;
+    byProj.set(rec.projectId, cur);
+  }
+  hubOfflineSummary = byProj;
+
+  if (activeProjectId) {
+    const stats = await getProjectOfflineStats(activeProjectId, projectDocuments);
+    docOfflineStatus = stats.statusByDocId;
+  } else {
+    docOfflineStatus = new Map();
+  }
+}
+
+async function reloadIssuesFromCacheAndOutbox(projectId: string): Promise<void> {
+  const manifest = await offlineDb.getManifest(projectId);
+  const base = manifest?.issues ?? incidencias.filter((i) => !i.id.startsWith('local-issue-'));
+  incidencias = await mergeIssuesWithOutbox(projectId, base);
+  refreshMarks();
+  renderIncidList();
+  if (!incidenciasDrawer.hidden && currentIncidId) {
+    renderDetail();
+  }
+}
+
+const mobileUi = initMobileAndOfflineUi({
+  getActiveProject: () => projects.find((p) => p.id === activeProjectId) ?? null,
+  getProjectDocuments: () => projectDocuments,
+  onDownloadsUpdated: async () => {
+    await refreshOfflineIndicatorsAndCaches();
+    renderDocumentSelectors();
+    if (!projectsHub.hidden) renderProjectsHub();
+  },
+  onSyncCompleted: async (syncedProjectIds) => {
+    if (activeProjectId && syncedProjectIds.includes(activeProjectId)) {
+      await reloadIssuesFromCacheAndOutbox(activeProjectId);
+      flashStatus('Incidencias y fotos sincronizadas con el servidor.');
+    }
+    await mobileUi.refreshIndicators();
+  },
+  onSelectMobileTab: (tab: MobileTab) => {
+    if (tab === 'hub') {
+      void showProjectsHub(isOnline());
+      return;
+    }
+    if (!activeProjectId) {
+      if (projects.length > 0) {
+        void enterProject(projects[0].id);
+      } else {
+        void showProjectsHub(isOnline());
+      }
+      return;
+    }
+    if (tab === '2d') {
+      closeIncidDrawer();
+      filterDrawer.hidden = true;
+      setViewMode('2d');
+      mobileUi.setActiveMobileTab('2d');
+    } else if (tab === '3d') {
+      closeIncidDrawer();
+      filterDrawer.hidden = true;
+      plansDrawer.hidden = true;
+      setViewMode('3d');
+      mobileUi.setActiveMobileTab('3d');
+    } else if (tab === 'issues') {
+      plansDrawer.hidden = true;
+      filterDrawer.hidden = true;
+      // #incidencias-drawer vive dentro de .model-pane; asegurar que sea visible en móvil
+      if (workspaceEl.dataset.viewMode === '2d') {
+        setViewMode('3d');
+      }
+      openIncidDrawer('list');
+      mobileUi.setActiveMobileTab('issues');
+    }
+  },
+  onStatusToast: (msg) => flashStatus(msg),
+});
+
 // ---------- Auth & Obras ----------
 
 async function bootstrap(): Promise<void> {
+  await initPlatform();
+  bindAutoSync();
+
+  const configuredUrl = getServerUrl();
+  loginServerUrl.value = configuredUrl;
+  loginServerBox.hidden = !(isNativeApp() || Boolean(configuredUrl) || isMobileLayout());
+
   const inviteMatch = window.location.hash.match(/invite=([a-f0-9]+)/i);
   if (inviteMatch) {
     activeInviteToken = inviteMatch[1];
@@ -535,11 +708,21 @@ async function bootstrap(): Promise<void> {
   try {
     const { user } = await api.me();
     if (!user) {
+      await setAuthToken(null);
+      await setCachedUser(null);
       showLogin();
       return;
     }
+    await setCachedUser(user);
     await onAuthenticated(user);
-  } catch {
+  } catch (err) {
+    const cached = getCachedUser();
+    if (cached && isNetworkError(err)) {
+      markServerReachable(false);
+      flashStatus('Sin conexión: operando con tus datos descargados en el dispositivo.');
+      await onAuthenticated(cached);
+      return;
+    }
     showLogin();
   }
 }
@@ -548,6 +731,7 @@ function showLogin(): void {
   currentUser = null;
   activeProjectId = null;
   sessionStorage.removeItem(SESSION_PROJECT_KEY);
+  mobileUi.setMobileNavVisible(false);
   topbarControls.hidden = true;
   projectsHub.hidden = true;
   workspaceEl.hidden = false;
@@ -555,6 +739,8 @@ function showLogin(): void {
   loginForm.hidden = false;
   inviteForm.hidden = true;
   loginError.hidden = true;
+  loginServerUrl.value = getServerUrl();
+  loginServerBox.hidden = !(isNativeApp() || Boolean(getServerUrl()) || isMobileLayout());
   authOverlay.hidden = false;
   loginEmail.focus();
 }
@@ -621,7 +807,16 @@ function renderProjectsHub(): void {
     enter.textContent = 'Entrar →';
 
     foot.append(role, enter);
-    card.append(code, title, desc, stats, foot);
+
+    const offlineInfo = hubOfflineSummary.get(p.id);
+    if (offlineInfo && offlineInfo.count > 0) {
+      const badge = document.createElement('span');
+      badge.className = 'hub-card-offline';
+      badge.textContent = `✓ ${offlineInfo.count} en dispositivo (${formatBytes(offlineInfo.bytes)})`;
+      card.append(code, title, desc, badge, stats, foot);
+    } else {
+      card.append(code, title, desc, stats, foot);
+    }
 
     const open = () => void enterProject(p.id);
     card.addEventListener('click', open);
@@ -644,18 +839,22 @@ async function showProjectsHub(refreshList = false): Promise<void> {
   workspaceEl.hidden = true;
   inspectorPanel.hidden = true;
   projectsHub.hidden = false;
+  mobileUi.setActiveMobileTab('hub');
   hubTitle.textContent = currentUser?.isSystemAdmin ? 'Todas las obras' : 'Mis obras';
-  hubNewProjectBtn.hidden = !currentUser?.isSystemAdmin;
+  hubNewProjectBtn.hidden = !currentUser?.isSystemAdmin || !isOnline();
 
-  if (refreshList) {
+  if (refreshList && isOnline()) {
     try {
       const { projects: list } = await api.listProjects();
       projects = list;
+      await offlineDb.saveProjects(list);
       renderProjectSelect();
     } catch {
-      // mantener lista actual
+      // mantener lista actual o caché local
     }
   }
+  await refreshOfflineIndicatorsAndCaches();
+  await mobileUi.refreshIndicators();
   renderProjectsHub();
 }
 
@@ -672,12 +871,27 @@ async function onAuthenticated(user: AuthUser, preferredProjectId?: string): Pro
   currentUser = user;
   authOverlay.hidden = true;
   topbarControls.hidden = false;
+  mobileUi.setMobileNavVisible(true);
   currentUserLabel.textContent = user.isSystemAdmin ? `${user.fullName} (Admin)` : user.fullName;
   settingsTabNuevaObra.hidden = !user.isSystemAdmin;
 
-  const { projects: list } = await api.listProjects();
-  projects = list;
+  try {
+    const { projects: list } = await api.listProjects();
+    projects = list;
+    await offlineDb.saveProjects(list);
+  } catch (err) {
+    if (isNetworkError(err)) {
+      projects = await offlineDb.listProjects();
+    } else {
+      throw err;
+    }
+  }
+  await refreshOfflineIndicatorsAndCaches();
   renderProjectSelect();
+
+  if (isOnline()) {
+    void syncOutbox({ silent: true });
+  }
 
   if (preferredProjectId && projects.some((p) => p.id === preferredProjectId)) {
     await enterProject(preferredProjectId);
@@ -711,20 +925,45 @@ async function selectProject(projectId: string): Promise<void> {
   filterDrawer.hidden = true;
   toggleFiltersBtn.setAttribute('aria-expanded', 'false');
 
-  const [groupsRes, docsRes, filtersRes, issuesRes] = await Promise.all([
-    api.getProjectGroups(projectId),
-    api.listDocuments(projectId),
-    api.listFilters(projectId),
-    api.listIssues(projectId),
-  ]);
+  let baseIssues: ServerIncidencia[] = [];
+  let loadedOffline = false;
 
-  activeAccess = groupsRes.access;
-  projectGroups = groupsRes.groups;
-  projectMembers = groupsRes.members;
-  projectDocuments = docsRes.documents;
-  await loadPlanCatalog(projectId);
-  savedFilters = filtersRes.filters;
-  incidencias = issuesRes.issues;
+  try {
+    const manifest = await api.getOfflineManifest(projectId);
+    await offlineDb.saveManifest({ projectId, ...manifest });
+    activeAccess = manifest.access;
+    projectGroups = manifest.groups;
+    projectMembers = manifest.members;
+    projectDocuments = manifest.documents;
+    planCatalog = manifest.catalog;
+    savedFilters = manifest.filters;
+    baseIssues = manifest.issues;
+  } catch (err) {
+    const cached = await offlineDb.getManifest(projectId);
+    if (!cached) {
+      flashStatus(
+        isNetworkError(err)
+          ? 'Esta obra aún no está descargada. Ábrela con WiFi al menos una vez o descárgala en Offline.'
+          : err instanceof Error
+            ? err.message
+            : 'No se pudo abrir la obra.',
+      );
+      await showProjectsHub(false);
+      return;
+    }
+    loadedOffline = true;
+    activeAccess = cached.access;
+    projectGroups = cached.groups;
+    projectMembers = cached.members;
+    projectDocuments = cached.documents;
+    planCatalog = cached.catalog;
+    savedFilters = cached.filters;
+    baseIssues = cached.issues;
+  }
+
+  renderPlanSelects();
+  incidencias = await mergeIssuesWithOutbox(projectId, baseIssues);
+  await refreshOfflineIndicatorsAndCaches();
 
   updatePermissionUi();
   populateFilterGroupSelect();
@@ -733,10 +972,23 @@ async function selectProject(projectId: string): Promise<void> {
   renderIncidList();
   incidenciasToggle.disabled = false;
 
-  // Abrir automáticamente el último IFC guardado de la obra si existe
-  const firstModel = projectDocuments.find((d) => d.kind === 'model_ifc' && d.revisions.length > 0);
+  // En móvil evitar vista dividida comprimida por defecto
+  if (isMobileLayout() && workspaceEl.dataset.viewMode === 'split') {
+    const hasPlans = projectDocuments.some((d) => d.kind === 'plan_2d' && d.revisions.length > 0);
+    const defaultMobileMode: ViewMode = hasPlans ? '2d' : '3d';
+    setViewMode(defaultMobileMode);
+    mobileUi.setActiveMobileTab(defaultMobileMode);
+  } else if (workspaceEl.dataset.viewMode === '2d' || workspaceEl.dataset.viewMode === '3d') {
+    mobileUi.setActiveMobileTab(workspaceEl.dataset.viewMode);
+  }
+
+  // Preferir documento descargado localmente cuando estamos sin conexión
+  const models = projectDocuments.filter((d) => d.kind === 'model_ifc' && d.revisions.length > 0);
+  const firstModel =
+    (loadedOffline ? models.find((d) => docOfflineStatus.get(d.id) === 'downloaded') : undefined) ??
+    models[0];
   if (firstModel) {
-    const rev = firstModel.revisions[0];
+    const rev = getCurrentRevision(firstModel) ?? firstModel.revisions[0];
     savedIfcSelect.value = rev.id;
     await openSavedIfc(firstModel, rev.id);
   } else {
@@ -749,15 +1001,22 @@ async function selectProject(projectId: string): Promise<void> {
     copyViewLinkBtn.disabled = true;
   }
 
-  // Abrir automáticamente el último plano 2D guardado si existe
-  const firstPlan = projectDocuments.find((d) => d.kind === 'plan_2d' && d.revisions.length > 0);
+  const plans = projectDocuments.filter((d) => d.kind === 'plan_2d' && d.revisions.length > 0);
+  const firstPlan =
+    (loadedOffline ? plans.find((d) => docOfflineStatus.get(d.id) === 'downloaded') : undefined) ??
+    plans[0];
   if (firstPlan) {
-    const rev = firstPlan.revisions[0];
+    const rev = getCurrentRevision(firstPlan) ?? firstPlan.revisions[0];
     savedPlanSelect.value = rev.id;
     await openSavedPlan(firstPlan, rev.id);
   } else {
     planEmpty.hidden = false;
     el('plan-meta').textContent = 'PDF · DWG · DXF';
+  }
+
+  await mobileUi.refreshIndicators();
+  if (loadedOffline) {
+    flashStatus('Modo sin conexión: mostrando la copia descargada de esta obra.');
   }
 }
 
@@ -1048,9 +1307,45 @@ function buildPlanListItem(doc: ProjectDocument, canEdit: boolean): HTMLLIElemen
     if (!latestRev) return;
     savedPlanSelect.value = latestRev.id;
     void openSavedPlan(doc, latestRev.id);
+    if (isMobileLayout()) {
+      plansDrawer.hidden = true;
+      togglePlansDrawerBtn.setAttribute('aria-expanded', 'false');
+    }
     renderPlansTree();
   });
   li.append(btn);
+
+  if (latestRev && activeProjectId) {
+    const dlStatus = docOfflineStatus.get(doc.id) ?? 'none';
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = `plans-item-dl${dlStatus === 'downloaded' ? ' is-local' : dlStatus === 'outdated' ? ' is-outdated' : ''}`;
+    dlBtn.textContent = dlStatus === 'downloaded' ? '✓' : dlStatus === 'outdated' ? '↻' : '↓';
+    dlBtn.title =
+      dlStatus === 'downloaded'
+        ? `Disponible sin WiFi (${formatBytes(latestRev.sizeBytes)})`
+        : dlStatus === 'outdated'
+          ? `Actualizar copia local (${formatBytes(latestRev.sizeBytes)})`
+          : `Descargar para usar sin WiFi (${formatBytes(latestRev.sizeBytes)})`;
+    dlBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!activeProjectId || dlStatus === 'downloaded') return;
+      dlBtn.disabled = true;
+      dlBtn.textContent = '…';
+      try {
+        await downloadDocumentOffline(activeProjectId, doc);
+        await refreshOfflineIndicatorsAndCaches();
+        renderPlansTree();
+        await mobileUi.refreshIndicators();
+        flashStatus(`Descargado sin conexión: ${doc.title}`);
+      } catch (err) {
+        dlBtn.disabled = false;
+        dlBtn.textContent = dlStatus === 'outdated' ? '↻' : '↓';
+        flashStatus(err instanceof Error ? err.message : 'No se pudo descargar el plano.');
+      }
+    });
+    li.append(dlBtn);
+  }
 
   if (canEdit) {
     const edit = document.createElement('button');
@@ -1198,12 +1493,27 @@ async function openSavedIfc(doc: ProjectDocument, revisionId: string): Promise<v
   if (!activeProjectId) return;
   const rev = doc.revisions.find((r) => r.id === revisionId);
   if (!rev) return;
-  ifcStatus.textContent = `Descargando ${rev.filename} (${rev.label})…`;
   try {
+    const localFile = await loadRevisionFromLocal(rev.id);
+    if (localFile) {
+      ifcStatus.textContent = `Abriendo copia local ${rev.filename} (${rev.label})…`;
+      await loadIfcFileIntoViewer(localFile, rev.id, `${doc.title} (${rev.label})`);
+      return;
+    }
+    if (!isOnline()) {
+      ifcStatus.textContent = 'Modelo no descargado en el dispositivo. Descárgalo con WiFi en Offline.';
+      return;
+    }
+    ifcStatus.textContent = `Descargando ${rev.filename} (${rev.label})…`;
     const file = await api.downloadRevisionFile(activeProjectId, rev.id, rev.filename);
     await loadIfcFileIntoViewer(file, rev.id, `${doc.title} (${rev.label})`);
   } catch (e) {
-    ifcStatus.textContent = e instanceof Error ? e.message : 'No se pudo cargar el IFC guardado.';
+    ifcStatus.textContent =
+      isNetworkError(e)
+        ? 'Sin conexión y el modelo no está descargado en este dispositivo.'
+        : e instanceof Error
+          ? e.message
+          : 'No se pudo cargar el IFC guardado.';
   }
 }
 
@@ -1271,9 +1581,20 @@ async function openSavedPlan(doc: ProjectDocument, revisionId: string): Promise<
   if (!activeProjectId) return;
   const rev = doc.revisions.find((r) => r.id === revisionId);
   if (!rev) return;
-  planStatus.textContent = `Descargando ${rev.filename}…`;
   try {
-    const file = await api.downloadRevisionFile(activeProjectId, rev.id, rev.filename);
+    const localFile = await loadRevisionFromLocal(rev.id);
+    let file: File;
+    if (localFile) {
+      planStatus.textContent = `Abriendo copia local ${rev.filename}…`;
+      file = localFile;
+    } else {
+      if (!isOnline()) {
+        planStatus.textContent = 'Plano no descargado. Descárgalo con WiFi desde Offline o Carpetas.';
+        return;
+      }
+      planStatus.textContent = `Descargando ${rev.filename}…`;
+      file = await api.downloadRevisionFile(activeProjectId, rev.id, rev.filename);
+    }
     await loadPlanFileIntoViewer(file);
     activePlanDocId = doc.id;
     const { calibration } = resolveCalibrationForPlan(doc, rev);
@@ -1281,7 +1602,12 @@ async function openSavedPlan(doc: ProjectDocument, revisionId: string): Promise<
     updateCalibrationUi();
     syncCameraToPlan();
   } catch (e) {
-    planStatus.textContent = e instanceof Error ? e.message : 'No se pudo cargar el plano guardado.';
+    planStatus.textContent =
+      isNetworkError(e)
+        ? 'Sin conexión y este plano no está descargado en el dispositivo.'
+        : e instanceof Error
+          ? e.message
+          : 'No se pudo cargar el plano guardado.';
   }
 }
 
@@ -1692,6 +2018,12 @@ function renderIncidList(): void {
     meta.textContent = partes.join(' · ');
 
     li.append(top, title, meta);
+    if (inc.pendingSync) {
+      const pend = document.createElement('span');
+      pend.className = 'incid-badge incid-badge-pending';
+      pend.textContent = inc.syncError ? 'Error al subir' : 'Pendiente de subir';
+      li.append(pend);
+    }
     if (currentRevision && inc.revision && inc.revision !== currentRevision) {
       const warn = document.createElement('span');
       warn.className = 'incid-badge incid-badge-warn';
@@ -1712,9 +2044,11 @@ function renderIncidList(): void {
 
   incidenciasSummary.textContent = `${lista.length} de ${incidencias.length} registros`;
   incidenciasToggle.textContent = incidencias.length > 0 ? `Incidencias (${incidencias.length})` : 'Incidencias';
+  mobileUi.setIssuesBadgeCount(incidencias.filter((i) => i.estado !== 'cerrada').length);
 }
 
 function openForm(): void {
+  clearPendingFormPhotos();
   const sel = currentSelection;
   formContext = {
     elemento: sel
@@ -1735,6 +2069,7 @@ function openForm(): void {
   formPlazo.value = '';
   formError.hidden = true;
   formError.textContent = '';
+  clearPendingFormPhotos();
 
   formDisciplina.replaceChildren();
   for (const d of DISCIPLINAS) {
@@ -1780,6 +2115,8 @@ function openDetail(id: string): void {
 }
 
 function renderDetail(error = '', textoPrevio = ''): void {
+  for (const url of detailBlobUrls) URL.revokeObjectURL(url);
+  detailBlobUrls = [];
   detailContent.replaceChildren();
   const inc = incidencias.find((i) => i.id === currentIncidId);
   if (!inc) {
@@ -1808,6 +2145,12 @@ function renderDetail(error = '', textoPrevio = ''): void {
   discBadge.className = 'incid-badge';
   discBadge.textContent = inc.disciplina;
   head.append(codeBadge, ' ', estadoBadge, ' ', prioBadge, ' ', discBadge);
+  if (inc.pendingSync) {
+    const pendBadge = document.createElement('span');
+    pendBadge.className = 'incid-badge incid-badge-pending';
+    pendBadge.textContent = inc.syncError ? 'Error al subir' : 'Pendiente de subir';
+    head.append(' ', pendBadge);
+  }
 
   const title = document.createElement('h3');
   title.className = 'incid-detail-title';
@@ -1869,45 +2212,100 @@ function renderDetail(error = '', textoPrevio = ''): void {
     list.className = 'attachments-list';
     for (const att of inc.adjuntos) {
       const a = document.createElement('a');
-      a.href = att.url;
+      a.href = att.url || '#';
       a.target = '_blank';
       a.rel = 'noopener';
       if (att.mimeType.startsWith('image/')) {
         const img = document.createElement('img');
-        img.src = att.url;
         img.alt = att.filename;
         img.className = 'attachment-thumb';
+        if (att.localPath) {
+          void getLocalFileDisplayUrl(att.localPath, att.mimeType).then((u) => {
+            if (!u) return;
+            if (u.startsWith('blob:')) detailBlobUrls.push(u);
+            img.src = u;
+            a.href = u;
+          });
+        } else if (att.url) {
+          void fetchAuthenticatedMediaUrl(att.url)
+            .then((u) => {
+              if (u.startsWith('blob:')) detailBlobUrls.push(u);
+              img.src = u;
+              a.href = u;
+            })
+            .catch(() => {
+              img.alt = `${att.filename} (solo con conexión)`;
+            });
+        }
         a.append(img);
       } else {
         a.className = 'attachment-link';
-        a.textContent = att.filename;
+        a.textContent = att.pendingSync ? `${att.filename} (pendiente)` : att.filename;
       }
       list.append(a);
     }
     attBox.append(list);
   }
 
-  const uploadAttLabel = document.createElement('label');
-  uploadAttLabel.className = 'mini-btn';
-  uploadAttLabel.textContent = '+ Adjuntar foto o archivo';
-  const uploadAttInput = document.createElement('input');
-  uploadAttInput.type = 'file';
-  uploadAttInput.accept = 'image/*,.pdf';
-  uploadAttInput.className = 'visually-hidden';
-  uploadAttInput.addEventListener('change', async () => {
-    const f = uploadAttInput.files?.[0];
-    if (!f || !activeProjectId) return;
+  const attachFileToIssue = async (rawFile: File) => {
+    if (!activeProjectId) return;
+    const f = await compressImageFile(rawFile, rawFile.name);
+    if (!isOnline() || inc.id.startsWith('local-issue-')) {
+      await queueIssueAttachmentOffline(activeProjectId, inc.id, f);
+      await reloadIssuesFromCacheAndOutbox(activeProjectId);
+      await mobileUi.refreshIndicators();
+      flashStatus(`Foto guardada sin conexión: ${f.name}`);
+      return;
+    }
     try {
       const { attachment } = await api.uploadIssueAttachment(activeProjectId, inc.id, f);
       inc.adjuntos = [...inc.adjuntos, attachment];
       renderDetail();
       flashStatus(`Adjunto subido: ${f.name}`);
     } catch (e) {
+      if (isNetworkError(e)) {
+        markServerReachable(false);
+        await queueIssueAttachmentOffline(activeProjectId, inc.id, f);
+        await reloadIssuesFromCacheAndOutbox(activeProjectId);
+        await mobileUi.refreshIndicators();
+        flashStatus(`Sin red: foto guardada en cola (${f.name})`);
+        return;
+      }
       renderDetail(e instanceof Error ? e.message : 'No se pudo subir el adjunto.');
     }
+  };
+
+  const attActionsRow = document.createElement('div');
+  attActionsRow.className = 'adv-row';
+
+  const cameraBtn = document.createElement('button');
+  cameraBtn.type = 'button';
+  cameraBtn.className = 'mini-btn';
+  cameraBtn.textContent = '📷 Tomar foto';
+  cameraBtn.addEventListener('click', async () => {
+    try {
+      const photo = await capturePhoto('camera');
+      if (photo) await attachFileToIssue(photo);
+    } catch (e) {
+      renderDetail(e instanceof Error ? e.message : 'No se pudo abrir la cámara.');
+    }
+  });
+
+  const uploadAttLabel = document.createElement('label');
+  uploadAttLabel.className = 'mini-btn';
+  uploadAttLabel.textContent = '+ Adjuntar archivo';
+  const uploadAttInput = document.createElement('input');
+  uploadAttInput.type = 'file';
+  uploadAttInput.accept = 'image/*,.pdf';
+  uploadAttInput.className = 'visually-hidden';
+  uploadAttInput.addEventListener('change', async () => {
+    const f = uploadAttInput.files?.[0];
+    uploadAttInput.value = '';
+    if (f) await attachFileToIssue(f);
   });
   uploadAttLabel.append(uploadAttInput);
-  attBox.append(uploadAttLabel);
+  attActionsRow.append(cameraBtn, uploadAttLabel);
+  attBox.append(attActionsRow);
   detailContent.append(attBox);
 
   // Acciones según rol real
@@ -1964,15 +2362,38 @@ function renderDetail(error = '', textoPrevio = ''): void {
 }
 
 async function ejecutarAccion(id: string, accion: IncidenciaAccion, texto: string): Promise<void> {
-  if (!activeProjectId) return;
+  if (!activeProjectId || !currentUser) return;
+  const trimmed = texto.trim();
+  if ((accion === 'comentar' || accion === 'devolver' || accion === 'reabrir') && !trimmed) {
+    renderDetail('Escribe un comentario para esta acción.', texto);
+    return;
+  }
+
+  const queueLocally = async () => {
+    await queueIssueActionOffline(activeProjectId!, id, accion, trimmed, currentUser!);
+    await reloadIssuesFromCacheAndOutbox(activeProjectId!);
+    await mobileUi.refreshIndicators();
+    flashStatus(`Guardado sin conexión (${ACCIONES[accion].label})`);
+  };
+
+  if (!isOnline() || id.startsWith('local-issue-')) {
+    await queueLocally();
+    return;
+  }
+
   try {
-    const { issue } = await api.applyIssueAction(activeProjectId, id, accion, texto);
+    const { issue } = await api.applyIssueAction(activeProjectId, id, accion, trimmed);
     incidencias = incidencias.map((i) => (i.id === id ? issue : i));
     refreshMarks();
     renderIncidList();
     renderDetail();
     flashStatus(`${issue.codigo}: ${ACCIONES[accion].label}`);
   } catch (error) {
+    if (isNetworkError(error)) {
+      markServerReachable(false);
+      await queueLocally();
+      return;
+    }
     renderDetail(error instanceof Error ? error.message : 'No se pudo aplicar la acción.', texto);
   }
 }
@@ -2009,13 +2430,27 @@ function exportarCsv(): void {
 
 // ---------- Eventos ----------
 
+loginServerTest.addEventListener('click', async () => {
+  loginServerStatus.hidden = false;
+  loginServerStatus.textContent = 'Probando conexión…';
+  const res = await testServerConnection(loginServerUrl.value);
+  loginServerStatus.textContent = res.ok
+    ? `✓ Conectado (${res.latencyMs} ms)`
+    : `✕ ${res.error || 'No responde'}`;
+});
+
 loginForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   loginError.hidden = true;
   try {
-    const { user } = await api.login(loginEmail.value, loginPassword.value);
+    if (!loginServerBox.hidden) {
+      await setServerUrl(loginServerUrl.value);
+    }
+    const res = await api.login(loginEmail.value, loginPassword.value);
+    if (res.token) await setAuthToken(res.token);
+    await setCachedUser(res.user);
     loginPassword.value = '';
-    await onAuthenticated(user);
+    await onAuthenticated(res.user);
   } catch (e) {
     loginError.textContent = e instanceof Error ? e.message : 'Error al iniciar sesión.';
     loginError.hidden = false;
@@ -2028,6 +2463,8 @@ inviteForm.addEventListener('submit', async (event) => {
   inviteError.hidden = true;
   try {
     const res = await api.acceptInvite(activeInviteToken, inviteName.value, invitePassword.value);
+    if (res.token) await setAuthToken(res.token);
+    await setCachedUser(res.user);
     activeInviteToken = null;
     window.history.replaceState(null, '', window.location.pathname);
     await onAuthenticated(res.user, res.projectId);
@@ -2039,7 +2476,9 @@ inviteForm.addEventListener('submit', async (event) => {
 });
 
 logoutBtn.addEventListener('click', async () => {
-  await api.logout();
+  await api.logout().catch(() => {});
+  await setAuthToken(null);
+  await setCachedUser(null);
   showLogin();
 });
 
@@ -2178,41 +2617,102 @@ saveFilterBtn.addEventListener('click', async () => {
   }
 });
 
+formPhotoCamera.addEventListener('click', async () => {
+  try {
+    const photo = await capturePhoto('camera');
+    if (!photo) return;
+    pendingFormPhotos.push({ file: photo, previewUrl: URL.createObjectURL(photo) });
+    renderPendingFormPhotos();
+  } catch (e) {
+    formError.hidden = false;
+    formError.textContent = e instanceof Error ? e.message : 'No se pudo abrir la cámara.';
+  }
+});
+
+formPhotoGallery.addEventListener('click', async () => {
+  try {
+    const photo = await capturePhoto('gallery');
+    if (!photo) return;
+    pendingFormPhotos.push({ file: photo, previewUrl: URL.createObjectURL(photo) });
+    renderPendingFormPhotos();
+  } catch (e) {
+    formError.hidden = false;
+    formError.textContent = e instanceof Error ? e.message : 'No se pudo seleccionar la imagen.';
+  }
+});
+
 formSave.addEventListener('click', async () => {
-  if (!formContext || !activeProjectId) return;
+  if (!formContext || !activeProjectId || !currentUser) return;
   formError.hidden = true;
+  const titulo = formTitulo.value.trim();
+  if (!titulo) {
+    formError.hidden = false;
+    formError.textContent = 'El título es obligatorio.';
+    return;
+  }
   const selectedUser = projectMembers.find((u) => u.id === formUser.value);
   const selectedGroup = projectGroups.find((g) => g.id === formGroup.value);
   const responsable = selectedUser?.fullName ?? selectedGroup?.name ?? '';
+  const photosToUpload = pendingFormPhotos.map((p) => p.file);
+  formSave.disabled = true;
   try {
-    const { issue } = await api.createIssue(activeProjectId, {
-      recordType: formRecordType.value as ServerIncidencia['recordType'],
-      titulo: formTitulo.value,
-      descripcion: formDescripcion.value,
-      disciplina: formDisciplina.value,
-      prioridad: formPrioridad.value as IncidenciaPrioridad,
-      responsable,
-      assignedGroupId: formGroup.value || null,
-      assignedUserId: formUser.value || null,
-      plazo: formPlazo.value || null,
-      documentRevisionId: currentDocumentRevisionId,
-      archivo: currentFileName,
-      revision: currentRevision,
-      elemento: formContext.elemento,
-      vista: formContext.vista,
-    });
-    incidencias = [issue, ...incidencias];
-    refreshMarks();
-    renderIncidList();
+    const result = await createIssueWithOfflineSupport(
+      activeProjectId,
+      {
+        recordType: formRecordType.value as ServerIncidencia['recordType'],
+        titulo,
+        descripcion: formDescripcion.value.trim(),
+        disciplina: formDisciplina.value,
+        prioridad: formPrioridad.value as IncidenciaPrioridad,
+        responsable,
+        assignedGroupId: formGroup.value || null,
+        assignedUserId: formUser.value || null,
+        plazo: formPlazo.value || null,
+        documentRevisionId: currentDocumentRevisionId,
+        archivo: currentFileName,
+        revision: currentRevision,
+        elemento: formContext.elemento,
+        vista: formContext.vista,
+      },
+      photosToUpload,
+      currentUser,
+    );
+
+    clearPendingFormPhotos();
     formContext = null;
-    flashStatus(`Guardado en BDD: ${issue.codigo}`);
-    openDetail(issue.id);
+
+    if (result.mode === 'online') {
+      // Traer la incidencia ya con sus fotos recién subidas si había fotos
+      if (photosToUpload.length > 0) {
+        try {
+          const fresh = await api.listIssues(activeProjectId);
+          incidencias = await mergeIssuesWithOutbox(activeProjectId, fresh.issues);
+        } catch {
+          incidencias = [result.issue, ...incidencias];
+        }
+      } else {
+        incidencias = [result.issue, ...incidencias];
+      }
+      refreshMarks();
+      renderIncidList();
+      await mobileUi.refreshIndicators();
+      flashStatus(`Guardado en BDD: ${result.issue.codigo}`);
+      openDetail(result.issue.id);
+    } else {
+      await reloadIssuesFromCacheAndOutbox(activeProjectId);
+      await mobileUi.refreshIndicators();
+      flashStatus(`Guardado sin conexión (${result.localCode}). Se subirá al volver el WiFi.`);
+      openDetail(result.localIssueId);
+    }
   } catch (error) {
     formError.hidden = false;
     formError.textContent = error instanceof Error ? error.message : 'No se pudo crear el registro.';
+  } finally {
+    formSave.disabled = false;
   }
 });
 formCancel.addEventListener('click', () => {
+  clearPendingFormPhotos();
   formContext = null;
   renderIncidList();
   showIncidView('list');
@@ -2684,12 +3184,17 @@ pdfViewer.setClickHandler((u, v) => {
     handleCalibrationPlanClick(u, v);
     return;
   }
-  // Teletransporte 2D → 3D con clic directo cuando el plano está calibrado
+  // Teletransporte 2D → 3D con clic/toque directo cuando el plano está calibrado
   if (activePlanCalibration && modelLoaded) {
     const world = planToWorld(activePlanCalibration, u, v);
     if (world) {
       ifcViewer.teleportTo(world);
       syncCameraToPlan();
+      if (isMobileLayout() && workspaceEl.dataset.viewMode === '2d') {
+        setViewMode('3d');
+        mobileUi.setActiveMobileTab('3d');
+        flashStatus('Ubicado en 3D · Toca Planos para volver.');
+      }
     }
   }
 });

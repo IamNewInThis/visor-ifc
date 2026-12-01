@@ -16,7 +16,10 @@ import {
 } from '../db/schema';
 import { requireAuth } from '../lib/auth';
 import { getProjectAccess, requireProjectAccess } from '../lib/permissions';
-import { ensureDefaultPlanDisciplines } from '../lib/planCatalog';
+import { ensureDefaultPlanDisciplines, getPlanCatalog } from '../lib/planCatalog';
+import { listProjectDocuments } from './documents';
+import { listProjectFilters } from './filters';
+import { listProjectIssues } from './issues';
 
 export async function projectRoutes(app: FastifyInstance): Promise<void> {
   // Listar proyectos visibles para el usuario
@@ -238,6 +241,97 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
       })),
       members: allProjectUsers,
       invitations: pendingInvites,
+    };
+  });
+
+  // Manifiesto offline consolidado por obra (para app móvil / modo sin conexión)
+  app.get('/api/projects/:projectId/offline-manifest', async (req, reply) => {
+    const user = requireAuth(req, reply);
+    if (!user) return;
+    const { projectId } = req.params as { projectId: string };
+    const access = requireProjectAccess(user, projectId, reply);
+    if (!access) return;
+
+    const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project) return reply.code(404).send({ error: 'Obra no encontrada.' });
+
+    const projectGroups = db
+      .select()
+      .from(groups)
+      .where(eq(groups.projectId, projectId))
+      .all()
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const memberships = db
+      .select({
+        groupId: groupMembers.groupId,
+        isGroupAdmin: groupMembers.isGroupAdmin,
+        userId: users.id,
+        fullName: users.fullName,
+        email: users.email,
+        status: users.status,
+      })
+      .from(groupMembers)
+      .innerJoin(groups, eq(groups.id, groupMembers.groupId))
+      .innerJoin(users, eq(users.id, groupMembers.userId))
+      .where(eq(groups.projectId, projectId))
+      .all();
+
+    const membersByGroup = new Map<string, typeof memberships>();
+    for (const m of memberships) {
+      const list = membersByGroup.get(m.groupId);
+      if (list) list.push(m);
+      else membersByGroup.set(m.groupId, [m]);
+    }
+
+    const allProjectUsers = db
+      .select({
+        id: users.id,
+        email: users.email,
+        fullName: users.fullName,
+        status: users.status,
+        projectRole: projectMembers.projectRole,
+      })
+      .from(projectMembers)
+      .innerJoin(users, eq(users.id, projectMembers.userId))
+      .where(eq(projectMembers.projectId, projectId))
+      .all()
+      .sort((a, b) => a.fullName.localeCompare(b.fullName));
+
+    const docs = listProjectDocuments(projectId);
+    const projectIssues = listProjectIssues(projectId, user, access);
+    const projectFilters = listProjectFilters(projectId, user, access);
+    const catalog = getPlanCatalog(projectId);
+
+    const modelsCount = docs.filter((d) => d.kind === 'model_ifc').length;
+    const plansCount = docs.filter((d) => d.kind === 'plan_2d').length;
+    const openIssuesCount = projectIssues.filter((i) => i.estado !== 'cerrada').length;
+
+    return {
+      project: {
+        ...project,
+        access,
+        stats: {
+          modelsCount,
+          plansCount,
+          openIssuesCount,
+          membersCount: allProjectUsers.length,
+        },
+      },
+      access,
+      catalog,
+      groups: projectGroups.map((g) => ({
+        id: g.id,
+        name: g.name,
+        kind: g.kind,
+        permissions: { ...DEFAULT_GROUP_PERMISSIONS, ...(JSON.parse(g.permissionsJson) as Partial<GroupPermissions>) },
+        members: (membersByGroup.get(g.id) ?? []).sort((a, b) => a.fullName.localeCompare(b.fullName)),
+      })),
+      members: allProjectUsers,
+      documents: docs,
+      filters: projectFilters,
+      issues: projectIssues,
+      syncedAt: new Date().toISOString(),
     };
   });
 

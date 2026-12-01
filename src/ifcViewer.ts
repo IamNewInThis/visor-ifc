@@ -43,6 +43,8 @@ export class IfcViewer {
   private readonly originalColors = new WeakMap<THREE.Mesh, THREE.Color>();
   private selected: THREE.Mesh | null = null;
   private pointerStart: { x: number; y: number } | null = null;
+  private readonly activeTouchPointers = new Set<number>();
+  private multiTouchGesture = false;
   private lookPointer: { id: number; x: number; y: number } | null = null;
   private lookMode = false;
   private shortcutLook = false;
@@ -64,8 +66,9 @@ export class IfcViewer {
     private readonly container: HTMLElement,
     private readonly onSelect: (selection: IfcSelection | null) => void,
   ) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    const dprCap = window.innerWidth <= 820 ? 1.5 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
     this.renderer.domElement.style.touchAction = 'none';
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.container.append(this.renderer.domElement);
@@ -110,15 +113,28 @@ export class IfcViewer {
       this.startLookPointer(event);
     }, { capture: true });
     this.renderer.domElement.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0) return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      this.activeTouchPointers.add(event.pointerId);
+      if (this.activeTouchPointers.size > 1) {
+        this.multiTouchGesture = true;
+        this.pointerStart = null;
+        return;
+      }
+      this.multiTouchGesture = false;
       this.pointerStart = { x: event.clientX, y: event.clientY };
       if (this.lookMode) this.startLookPointer(event);
     });
     this.renderer.domElement.addEventListener('pointermove', (event) => this.moveLook(event));
     this.renderer.domElement.addEventListener('pointerup', (event) => {
+      this.activeTouchPointers.delete(event.pointerId);
       if (this.lookPointer?.id !== event.pointerId && this.shortcutLook) return;
       this.lookPointer = null;
-      this.pick(event);
+      if (!this.multiTouchGesture) {
+        this.pick(event);
+      }
+      if (this.activeTouchPointers.size === 0) {
+        this.multiTouchGesture = false;
+      }
       if (this.shortcutLook) {
         this.shortcutLook = false;
         this.setLookMode(false);
@@ -126,7 +142,9 @@ export class IfcViewer {
         this.renderer.domElement.style.cursor = 'grab';
       }
     });
-    this.renderer.domElement.addEventListener('pointercancel', () => {
+    this.renderer.domElement.addEventListener('pointercancel', (event) => {
+      this.activeTouchPointers.delete(event.pointerId);
+      if (this.activeTouchPointers.size === 0) this.multiTouchGesture = false;
       this.lookPointer = null;
       this.pointerStart = null;
       if (this.shortcutLook) {

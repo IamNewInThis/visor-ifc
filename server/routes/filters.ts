@@ -3,8 +3,36 @@ import type { FastifyInstance } from 'fastify';
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../db/index';
 import { savedFilters } from '../db/schema';
-import { requireAuth } from '../lib/auth';
-import { requireProjectAccess } from '../lib/permissions';
+import { requireAuth, type AuthUser } from '../lib/auth';
+import { requireProjectAccess, type ProjectAccess } from '../lib/permissions';
+
+export function listProjectFilters(projectId: string, user: AuthUser, access: ProjectAccess) {
+  const all = db
+    .select()
+    .from(savedFilters)
+    .where(eq(savedFilters.projectId, projectId))
+    .orderBy(desc(savedFilters.createdAt))
+    .all();
+
+  const visible = all.filter((f) => {
+    if (f.scope === 'project') return true;
+    if (f.scope === 'personal') return f.ownerId === user.id;
+    if (f.scope === 'group') {
+      return access.isAdmin || (f.groupId !== null && access.groupIds.includes(f.groupId));
+    }
+    return false;
+  });
+
+  return visible.map((f) => ({
+    id: f.id,
+    name: f.name,
+    scope: f.scope,
+    groupId: f.groupId,
+    ownerId: f.ownerId,
+    state: JSON.parse(f.definitionJson),
+    createdAt: f.createdAt,
+  }));
+}
 
 export async function filterRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/projects/:projectId/filters', async (req, reply) => {
@@ -14,33 +42,7 @@ export async function filterRoutes(app: FastifyInstance): Promise<void> {
     const access = requireProjectAccess(user, projectId, reply);
     if (!access) return;
 
-    const all = db
-      .select()
-      .from(savedFilters)
-      .where(eq(savedFilters.projectId, projectId))
-      .orderBy(desc(savedFilters.createdAt))
-      .all();
-
-    const visible = all.filter((f) => {
-      if (f.scope === 'project') return true;
-      if (f.scope === 'personal') return f.ownerId === user.id;
-      if (f.scope === 'group') {
-        return access.isAdmin || (f.groupId !== null && access.groupIds.includes(f.groupId));
-      }
-      return false;
-    });
-
-    return {
-      filters: visible.map((f) => ({
-        id: f.id,
-        name: f.name,
-        scope: f.scope,
-        groupId: f.groupId,
-        ownerId: f.ownerId,
-        state: JSON.parse(f.definitionJson),
-        createdAt: f.createdAt,
-      })),
-    };
+    return { filters: listProjectFilters(projectId, user, access) };
   });
 
   app.post('/api/projects/:projectId/filters', async (req, reply) => {

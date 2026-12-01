@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Visor IFC</string>
+    <string name="title_activity_main">Visor IFC</string>
+    <string name="package_name">cl.interhaus.visorifc</string>
+    <string name="custom_url_scheme">cl.interhaus.visorifc</string>
+</resources>

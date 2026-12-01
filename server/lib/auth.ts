@@ -6,6 +6,22 @@ import { sessions, users } from '../db/schema';
 
 export const SESSION_COOKIE = 'visor_session';
 const SESSION_DAYS = 7;
+export const MOBILE_SESSION_DAYS = 30;
+
+export function extractSessionToken(req: FastifyRequest): string | null {
+  const auth = req.headers.authorization;
+  if (typeof auth === 'string' && auth.toLowerCase().startsWith('bearer ')) {
+    const bearer = auth.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  const cookieToken = req.cookies[SESSION_COOKIE];
+  return cookieToken || null;
+}
+
+export function isBearerRequest(req: FastifyRequest): boolean {
+  const mode = req.headers['x-auth-mode'];
+  return typeof mode === 'string' && mode.toLowerCase() === 'bearer';
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -28,10 +44,15 @@ export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-export function createSession(userId: string, reply: FastifyReply): string {
+export function createSession(
+  userId: string,
+  reply: FastifyReply,
+  opts?: { days?: number; setCookie?: boolean },
+): string {
   const token = crypto.randomBytes(32).toString('hex');
+  const days = opts?.days ?? SESSION_DAYS;
   const now = new Date();
-  const expires = new Date(now.getTime() + SESSION_DAYS * 86400 * 1000);
+  const expires = new Date(now.getTime() + days * 86400 * 1000);
   db.insert(sessions)
     .values({
       id: crypto.randomUUID(),
@@ -42,18 +63,20 @@ export function createSession(userId: string, reply: FastifyReply): string {
     })
     .run();
 
-  reply.setCookie(SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    path: '/',
-    maxAge: SESSION_DAYS * 86400,
-    secure: process.env.NODE_ENV === 'production',
-  });
+  if (opts?.setCookie !== false) {
+    reply.setCookie(SESSION_COOKIE, token, {
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: days * 86400,
+      secure: process.env.NODE_ENV === 'production',
+    });
+  }
   return token;
 }
 
 export function destroySession(req: FastifyRequest, reply: FastifyReply): void {
-  const token = req.cookies[SESSION_COOKIE];
+  const token = extractSessionToken(req);
   if (token) {
     db.delete(sessions).where(eq(sessions.tokenHash, hashToken(token))).run();
   }
@@ -69,7 +92,7 @@ export interface AuthUser {
 }
 
 export function getAuthUser(req: FastifyRequest): AuthUser | null {
-  const token = req.cookies[SESSION_COOKIE];
+  const token = extractSessionToken(req);
   if (!token) return null;
   const session = db
     .select()

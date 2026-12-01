@@ -6,8 +6,13 @@ pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 12;
-// Tope seguro de píxeles de canvas para evitar errores de memoria en zooms altos (Retina)
-const MAX_CANVAS_PIXELS = 24_000_000;
+// Tope seguro de píxeles de canvas: en móvil evita cierres GPU/RAM en Android gama media
+const MAX_CANVAS_PIXELS_DESKTOP = 24_000_000;
+const MAX_CANVAS_PIXELS_MOBILE = 8_000_000;
+
+function isTouchCompactDevice(): boolean {
+  return typeof window !== 'undefined' && (window.innerWidth <= 820 || navigator.maxTouchPoints > 0);
+}
 
 export class PdfViewer {
   private document: PDFDocumentProxy | null = null;
@@ -35,6 +40,15 @@ export class PdfViewer {
   private calibrationPins: Array<{ label: string; u: number; v: number }> = [];
   private clickHandler: ((u: number, v: number, event: PointerEvent) => void) | null = null;
   private dragMoved = false;
+  // Multi-touch (pinch-to-zoom con 2 dedos + doble toque)
+  private readonly activePointers = new Map<number, { x: number; y: number }>();
+  private pinchStartDist = 0;
+  private pinchStartZoom = 1;
+  private pinchStartCenter = { x: 0, y: 0 };
+  private pinchStartPan = { x: 0, y: 0 };
+  private wasPinching = false;
+  private lastTapTime = 0;
+  private lastTapPos = { x: 0, y: 0 };
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -236,26 +250,86 @@ export class PdfViewer {
       e.preventDefault();
     });
 
-    // Arrastre libre (clic izquierdo o clic con la rueda / botón central) en cualquier dirección
+    this.container.style.touchAction = 'none';
+
+    const getPinchMetrics = () => {
+      const pts = [...this.activePointers.values()];
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      return {
+        dist: Math.max(1, Math.hypot(dx, dy)),
+        cx: (pts[0].x + pts[1].x) / 2,
+        cy: (pts[0].y + pts[1].y) / 2,
+      };
+    };
+
+    // Arrastre libre (1 dedo / clic izquierdo o rueda) + pinch-to-zoom táctil (2 dedos)
     this.container.addEventListener('pointerdown', (e) => {
-      if ((e.button !== 0 && e.button !== 1) || !this.document || this.canvas.hidden) return;
+      if ((e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) || !this.document || this.canvas.hidden) {
+        return;
+      }
       if (this.isInsideUiOverlay(e.target)) return;
       e.preventDefault();
-      this.dragging = true;
-      this.dragMoved = false;
-      this.dragStartX = e.clientX;
-      this.dragStartY = e.clientY;
-      this.dragOriginPanX = this.panX;
-      this.dragOriginPanY = this.panY;
-      this.container.classList.add('is-panning');
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.container.setPointerCapture(e.pointerId);
+
+      if (this.activePointers.size === 2) {
+        this.dragging = false;
+        this.wasPinching = true;
+        this.dragMoved = true;
+        const m = getPinchMetrics();
+        const rect = this.container.getBoundingClientRect();
+        this.pinchStartDist = m.dist;
+        this.pinchStartZoom = this.zoom;
+        this.pinchStartCenter = { x: m.cx - rect.left, y: m.cy - rect.top };
+        this.pinchStartPan = { x: this.panX, y: this.panY };
+        this.container.classList.remove('is-panning');
+        return;
+      }
+
+      if (this.activePointers.size === 1) {
+        this.dragging = true;
+        this.dragMoved = false;
+        this.wasPinching = false;
+        this.dragStartX = e.clientX;
+        this.dragStartY = e.clientY;
+        this.dragOriginPanX = this.panX;
+        this.dragOriginPanY = this.panY;
+        this.container.classList.add('is-panning');
+      }
     });
 
     this.container.addEventListener('pointermove', (e) => {
+      if (!this.activePointers.has(e.pointerId)) return;
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this.activePointers.size >= 2 && this.pinchStartDist > 0) {
+        const m = getPinchMetrics();
+        const rect = this.container.getBoundingClientRect();
+        const cx = m.cx - rect.left;
+        const cy = m.cy - rect.top;
+        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.pinchStartZoom * (m.dist / this.pinchStartDist)));
+        const ratio = nextZoom / this.pinchStartZoom;
+        this.zoom = nextZoom;
+        this.panX = cx - (this.pinchStartCenter.x - this.pinchStartPan.x) * ratio;
+        this.panY = cy - (this.pinchStartCenter.y - this.pinchStartPan.y) * ratio;
+        this.clampPan();
+        this.applyTransform();
+        if (this.document) {
+          this.onChange(this.pageNumber, this.document.numPages, this.zoom);
+        }
+        if (this.wheelTimer !== null) window.clearTimeout(this.wheelTimer);
+        this.wheelTimer = window.setTimeout(() => {
+          this.wheelTimer = null;
+          void this.render(false);
+        }, 140);
+        return;
+      }
+
       if (!this.dragging) return;
       const dx = e.clientX - this.dragStartX;
       const dy = e.clientY - this.dragStartY;
-      if (Math.hypot(dx, dy) > 4) this.dragMoved = true;
+      if (Math.hypot(dx, dy) > 6) this.dragMoved = true;
       this.panX = this.dragOriginPanX + dx;
       this.panY = this.dragOriginPanY + dy;
       this.clampPan();
@@ -263,21 +337,61 @@ export class PdfViewer {
     });
 
     const stopDrag = (e: PointerEvent) => {
-      if (!this.dragging) return;
-      this.dragging = false;
-      this.container.classList.remove('is-panning');
+      const hadPointer = this.activePointers.delete(e.pointerId);
       if (this.container.hasPointerCapture(e.pointerId)) {
         this.container.releasePointerCapture(e.pointerId);
       }
-      if (!this.dragMoved && e.button === 0 && this.clickHandler && this.document) {
-        const rect = this.container.getBoundingClientRect();
-        const planW = this.baseWidth * this.fitScale * this.zoom;
-        const planH = this.baseHeight * this.fitScale * this.zoom;
-        if (planW > 0 && planH > 0) {
-          const u = (e.clientX - rect.left - this.panX) / planW;
-          const v = (e.clientY - rect.top - this.panY) / planH;
-          if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
-            this.clickHandler(u, v, e);
+
+      // Al pasar de 2 dedos a 1 dedo, reanudar pan suave sin salto
+      if (this.activePointers.size === 1) {
+        const [rem] = this.activePointers.values();
+        this.dragging = true;
+        this.dragStartX = rem.x;
+        this.dragStartY = rem.y;
+        this.dragOriginPanX = this.panX;
+        this.dragOriginPanY = this.panY;
+        return;
+      }
+
+      const wasDragging = this.dragging;
+      this.dragging = false;
+      this.container.classList.remove('is-panning');
+      const endedPinch = this.wasPinching;
+      if (this.activePointers.size === 0) {
+        this.wasPinching = false;
+        this.pinchStartDist = 0;
+      }
+      if (!hadPointer && !wasDragging) return;
+      if (endedPinch) {
+        void this.render(false);
+        return;
+      }
+
+      if (!this.dragMoved && (e.pointerType !== 'mouse' || e.button === 0) && this.document) {
+        // Doble toque táctil para volver a ajustar a pantalla
+        if (e.pointerType === 'touch') {
+          const now = Date.now();
+          if (
+            now - this.lastTapTime < 300 &&
+            Math.hypot(e.clientX - this.lastTapPos.x, e.clientY - this.lastTapPos.y) < 32
+          ) {
+            this.lastTapTime = 0;
+            void this.resetZoom();
+            return;
+          }
+          this.lastTapTime = now;
+          this.lastTapPos = { x: e.clientX, y: e.clientY };
+        }
+        if (this.clickHandler) {
+          const rect = this.container.getBoundingClientRect();
+          const planW = this.baseWidth * this.fitScale * this.zoom;
+          const planH = this.baseHeight * this.fitScale * this.zoom;
+          if (planW > 0 && planH > 0) {
+            const u = (e.clientX - rect.left - this.panX) / planW;
+            const v = (e.clientY - rect.top - this.panY) / planH;
+            if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
+              this.clickHandler(u, v, e);
+            }
           }
         }
       }
@@ -360,8 +474,10 @@ export class PdfViewer {
     const viewport = page.getViewport({ scale: cssScale });
 
     // Máxima nitidez respetando devicePixelRatio y el límite seguro de píxeles del canvas
-    const desiredRatio = Math.min(window.devicePixelRatio || 1, 2.5);
-    const maxRatioByArea = Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, viewport.width * viewport.height));
+    const mobile = isTouchCompactDevice();
+    const maxPixels = mobile ? MAX_CANVAS_PIXELS_MOBILE : MAX_CANVAS_PIXELS_DESKTOP;
+    const desiredRatio = Math.min(window.devicePixelRatio || 1, mobile ? 1.75 : 2.5);
+    const maxRatioByArea = Math.sqrt(maxPixels / Math.max(1, viewport.width * viewport.height));
     const ratio = Math.max(1, Math.min(desiredRatio, maxRatioByArea));
 
     // Renderizar sobre canvas temporal para evitar parpadeo mientras dibuja PDF.js

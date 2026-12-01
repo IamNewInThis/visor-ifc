@@ -2,7 +2,7 @@
 <html lang="es-CL">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#142630" />
     <title>Visor IFC · Interhaus</title>
   </head>
@@ -27,6 +27,10 @@
             <button type="button" class="view-mode-btn is-active" data-view-mode="split" aria-pressed="true">Dividir</button>
           </div>
           <button id="open-settings-btn" class="topbar-btn" type="button">Ajustes</button>
+          <button id="open-offline-btn" class="topbar-btn offline-pill" type="button" title="Descargas offline y sincronización">
+            <span class="offline-dot" aria-hidden="true"></span>
+            <span id="offline-pill-label">Offline</span>
+          </button>
         </div>
         <div class="user-pill">
           <span id="current-user-label">Usuario</span>
@@ -215,6 +219,14 @@
                 <select id="form-user" class="filter-select"></select>
                 <label class="filter-label" for="form-plazo">Plazo</label>
                 <input id="form-plazo" class="filter-input" type="date" />
+                <div class="form-photos-box">
+                  <span class="filter-label">Fotos de terreno</span>
+                  <div class="adv-row">
+                    <button id="form-photo-camera" class="mini-btn" type="button">📷 Tomar foto</button>
+                    <button id="form-photo-gallery" class="mini-btn" type="button">🖼️ Galería</button>
+                  </div>
+                  <div id="form-photos-preview" class="form-photos-preview" hidden></div>
+                </div>
               </div>
               <p id="form-error" class="incid-error" role="alert" hidden></p>
               <div class="adv-row">
@@ -349,6 +361,14 @@
         </div>
 
         <form id="login-form" class="modal-form">
+          <div id="login-server-box" class="server-config-box" hidden>
+            <label class="filter-label" for="login-server-url">Servidor WiFi / API</label>
+            <div class="adv-row">
+              <input id="login-server-url" class="filter-input" type="url" inputmode="url" placeholder="http://192.168.1.11:3001" />
+              <button id="login-server-test" class="mini-btn" type="button">Probar</button>
+            </div>
+            <p id="login-server-status" class="incid-muted" hidden></p>
+          </div>
           <label class="filter-label" for="login-email">Correo</label>
           <input id="login-email" class="filter-input" type="email" required autocomplete="username" placeholder="admin@interhaus.local" />
           <label class="filter-label" for="login-password">Contraseña</label>
@@ -520,6 +540,113 @@
         </div>
       </div>
     </div>
+
+    <!-- Modal Centro Offline: descargas locales, sincronización y URL del servidor -->
+    <div id="offline-modal" class="modal-backdrop" hidden>
+      <div class="modal-card offline-card" role="dialog" aria-modal="true" aria-labelledby="offline-modal-title">
+        <header class="modal-head">
+          <div>
+            <span class="pane-index">MODO TERRENO / OFFLINE</span>
+            <h2 id="offline-modal-title">Descargas y sincronización</h2>
+          </div>
+          <button id="close-offline-modal" class="icon-btn" type="button" aria-label="Cerrar">✕</button>
+        </header>
+
+        <div class="offline-modal-body">
+          <section class="admin-panel offline-section">
+            <div class="offline-row-between">
+              <div>
+                <strong>Estado de conexión</strong>
+                <p id="offline-conn-detail" class="incid-muted">Comprobando…</p>
+              </div>
+              <span id="offline-conn-badge" class="incid-badge">En línea</span>
+            </div>
+            <div class="server-config-inline">
+              <label class="filter-label" for="offline-server-url">URL del servidor (WiFi LAN)</label>
+              <div class="adv-row">
+                <input id="offline-server-url" class="filter-input" type="url" inputmode="url" placeholder="http://192.168.1.11:3001 (vacío = mismo origen)" />
+                <button id="offline-save-server" class="mini-btn mini-btn-primary" type="button">Guardar</button>
+                <button id="offline-test-server" class="mini-btn" type="button">Probar</button>
+              </div>
+              <p id="offline-server-msg" class="incid-muted" hidden></p>
+            </div>
+          </section>
+
+          <section id="offline-project-section" class="admin-panel offline-section" hidden>
+            <div class="offline-row-between">
+              <div>
+                <h3 id="offline-project-title">Obra actual</h3>
+                <p id="offline-project-summary" class="incid-muted">—</p>
+              </div>
+            </div>
+            <div id="offline-progress-box" class="offline-progress-box" hidden>
+              <div class="offline-row-between">
+                <span id="offline-progress-label" class="filter-label">Descargando…</span>
+                <button id="offline-cancel-download" class="mini-btn mini-btn-warn" type="button">Cancelar</button>
+              </div>
+              <div class="offline-progress-track">
+                <div id="offline-progress-fill" class="offline-progress-fill" style="width: 0%"></div>
+              </div>
+              <p id="offline-progress-detail" class="incid-muted"></p>
+            </div>
+            <div class="adv-row">
+              <button id="offline-download-all" class="file-button" type="button">↓ Descargar obra completa</button>
+              <button id="offline-clear-project" class="mini-btn mini-btn-warn" type="button">Liberar espacio</button>
+            </div>
+
+            <div class="offline-subblock">
+              <span class="filter-label">Modelos 3D (IFC)</span>
+              <ul id="offline-models-list" class="offline-list"></ul>
+            </div>
+
+            <div class="offline-subblock">
+              <span class="filter-label">Planos 2D por nivel</span>
+              <ul id="offline-levels-list" class="offline-list"></ul>
+            </div>
+          </section>
+
+          <section class="admin-panel offline-section">
+            <div class="offline-row-between">
+              <div>
+                <h3>Cola de sincronización</h3>
+                <p id="offline-outbox-summary" class="incid-muted">Sin cambios pendientes.</p>
+              </div>
+              <div class="adv-row">
+                <button id="offline-retry-errors" class="mini-btn" type="button" hidden>Reintentar errores</button>
+                <button id="offline-sync-now" class="mini-btn mini-btn-primary" type="button">↻ Sincronizar</button>
+              </div>
+            </div>
+            <ul id="offline-outbox-list" class="offline-list"></ul>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- Barra de navegación inferior para móvil / Android -->
+    <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Navegación móvil" hidden>
+      <button type="button" class="mobile-nav-btn" data-mobile-tab="hub">
+        <span class="mobile-nav-icon" aria-hidden="true">⌂</span>
+        <span>Obras</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-mobile-tab="2d">
+        <span class="mobile-nav-icon" aria-hidden="true">▱</span>
+        <span>Planos</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-mobile-tab="3d">
+        <span class="mobile-nav-icon" aria-hidden="true">◇</span>
+        <span>3D</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-mobile-tab="issues">
+        <span class="mobile-nav-icon" aria-hidden="true">!</span>
+        <span>Incidencias</span>
+        <span id="mobile-issues-badge" class="mobile-nav-badge" hidden>0</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-mobile-tab="offline">
+        <span class="mobile-nav-icon" aria-hidden="true">↓</span>
+        <span>Offline</span>
+        <span id="mobile-offline-badge" class="mobile-nav-badge" hidden>0</span>
+      </button>
+    </nav>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

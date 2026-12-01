@@ -17,6 +17,53 @@ const FORMAT_MAP: Record<string, { kind: 'model_ifc' | 'plan_2d'; format: 'ifc' 
   '.dxf': { kind: 'plan_2d', format: 'dxf', mime: 'application/dxf' },
 };
 
+export function listProjectDocuments(projectId: string) {
+  const docs = db
+    .select()
+    .from(documents)
+    .where(eq(documents.projectId, projectId))
+    .orderBy(desc(documents.createdAt))
+    .all();
+
+  const revs = db
+    .select({ rev: documentRevisions })
+    .from(documentRevisions)
+    .innerJoin(documents, eq(documents.id, documentRevisions.documentId))
+    .where(eq(documents.projectId, projectId))
+    .orderBy(desc(documentRevisions.revisionNumber))
+    .all()
+    .map((r) => r.rev);
+
+  const revsByDoc = new Map<string, typeof revs>();
+  for (const r of revs) {
+    const list = revsByDoc.get(r.documentId);
+    if (list) list.push(r);
+    else revsByDoc.set(r.documentId, [r]);
+  }
+
+  return docs.map((d) => ({
+    ...d,
+    revisions: (revsByDoc.get(d.id) ?? []).map((r) => {
+      let metadata: Record<string, unknown> = {};
+      try {
+        metadata = JSON.parse(r.metadataJson || '{}') as Record<string, unknown>;
+      } catch {
+        metadata = {};
+      }
+      return {
+        id: r.id,
+        revisionNumber: r.revisionNumber,
+        label: r.label,
+        filename: r.filename,
+        sizeBytes: r.sizeBytes,
+        sha256: r.sha256,
+        metadata,
+        createdAt: r.createdAt,
+      };
+    }),
+  }));
+}
+
 export async function documentRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/projects/:projectId/documents', async (req, reply) => {
     const user = requireAuth(req, reply);
@@ -24,52 +71,7 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
     const { projectId } = req.params as { projectId: string };
     if (!requireProjectAccess(user, projectId, reply)) return;
 
-    const docs = db
-      .select()
-      .from(documents)
-      .where(eq(documents.projectId, projectId))
-      .orderBy(desc(documents.createdAt))
-      .all();
-
-    const revs = db
-      .select({ rev: documentRevisions })
-      .from(documentRevisions)
-      .innerJoin(documents, eq(documents.id, documentRevisions.documentId))
-      .where(eq(documents.projectId, projectId))
-      .orderBy(desc(documentRevisions.revisionNumber))
-      .all()
-      .map((r) => r.rev);
-
-    const revsByDoc = new Map<string, typeof revs>();
-    for (const r of revs) {
-      const list = revsByDoc.get(r.documentId);
-      if (list) list.push(r);
-      else revsByDoc.set(r.documentId, [r]);
-    }
-
-    return {
-      documents: docs.map((d) => ({
-        ...d,
-        revisions: (revsByDoc.get(d.id) ?? []).map((r) => {
-          let metadata: Record<string, unknown> = {};
-          try {
-            metadata = JSON.parse(r.metadataJson || '{}') as Record<string, unknown>;
-          } catch {
-            metadata = {};
-          }
-          return {
-            id: r.id,
-            revisionNumber: r.revisionNumber,
-            label: r.label,
-            filename: r.filename,
-            sizeBytes: r.sizeBytes,
-            sha256: r.sha256,
-            metadata,
-            createdAt: r.createdAt,
-          };
-        }),
-      })),
-    };
+    return { documents: listProjectDocuments(projectId) };
   });
 
   app.post('/api/projects/:projectId/documents', async (req, reply) => {
@@ -306,10 +308,34 @@ export async function documentRoutes(app: FastifyInstance): Promise<void> {
     const absPath = resolveStoragePath(row.rev.storageKey);
     if (!absPath) return reply.code(404).send({ error: 'Archivo no disponible en disco.' });
 
+    const stat = fs.statSync(absPath);
+    const totalSize = stat.size;
     const ext = path.extname(row.rev.filename).toLowerCase();
     const mime = FORMAT_MAP[ext]?.mime ?? 'application/octet-stream';
     reply.header('Content-Type', mime);
     reply.header('Content-Disposition', `inline; filename="${encodeURIComponent(row.rev.filename)}"`);
+    reply.header('Accept-Ranges', 'bytes');
+    reply.header('ETag', `"${row.rev.sha256}"`);
+    reply.header('Cache-Control', 'private, max-age=31536000, immutable');
+
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (match) {
+        const start = match[1] ? Number(match[1]) : 0;
+        const end = match[2] ? Math.min(Number(match[2]), totalSize - 1) : totalSize - 1;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalSize) {
+          reply.header('Content-Range', `bytes */${totalSize}`);
+          return reply.code(416).send({ error: 'Rango fuera de límites.' });
+        }
+        reply.code(206);
+        reply.header('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+        reply.header('Content-Length', String(end - start + 1));
+        return reply.send(fs.createReadStream(absPath, { start, end }));
+      }
+    }
+
+    reply.header('Content-Length', String(totalSize));
     return reply.send(fs.createReadStream(absPath));
   });
 }

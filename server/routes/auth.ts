@@ -4,10 +4,12 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db/index';
 import { groupMembers, groups, invitations, projectMembers, projects, users } from '../db/schema';
 import {
+  MOBILE_SESSION_DAYS,
   createSession,
   destroySession,
   getAuthUser,
   hashPassword,
+  isBearerRequest,
   verifyPassword,
 } from '../lib/auth';
 
@@ -28,7 +30,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     if (!user || user.status !== 'active' || !verifyPassword(password, user.passwordHash)) {
       return reply.code(401).send({ error: 'Correo o contraseña incorrectos.' });
     }
-    createSession(user.id, reply);
+    const wantsBearer = isBearerRequest(req);
+    const token = createSession(user.id, reply, {
+      days: wantsBearer ? MOBILE_SESSION_DAYS : undefined,
+    });
     return {
       user: {
         id: user.id,
@@ -37,6 +42,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         isSystemAdmin: user.isSystemAdmin,
         status: user.status,
       },
+      ...(wantsBearer ? { token } : {}),
     };
   });
 
@@ -147,7 +153,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
 
     db.update(invitations).set({ status: 'accepted' }).where(eq(invitations.id, invite.id)).run();
-    createSession(user.id, reply);
+    const wantsBearer = isBearerRequest(req);
+    const sessionToken = createSession(user.id, reply, {
+      days: wantsBearer ? MOBILE_SESSION_DAYS : undefined,
+    });
 
     return {
       user: {
@@ -158,6 +167,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         status: user.status,
       },
       projectId: invite.projectId,
+      ...(wantsBearer ? { token: sessionToken } : {}),
     };
   });
 }

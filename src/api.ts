@@ -1,5 +1,13 @@
 import type { FilterState } from './ifcFilter';
 import type { Incidencia, IncidenciaAccion } from './incidencias';
+import {
+  getApiUrl,
+  getAuthToken,
+  getServerUrl,
+  isNativeApp,
+  isNetworkError,
+  markServerReachable,
+} from './offline/platform';
 
 export interface AuthUser {
   id: string;
@@ -128,6 +136,8 @@ export interface ServerAttachment {
   sizeBytes: number;
   createdAt: string;
   url: string;
+  localPath?: string;
+  pendingSync?: boolean;
 }
 
 export interface ServerIncidencia extends Incidencia {
@@ -136,30 +146,80 @@ export interface ServerIncidencia extends Incidencia {
   assignedUserId: string | null;
   documentRevisionId: string | null;
   adjuntos: ServerAttachment[];
+  pendingSync?: boolean;
+  syncError?: string;
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    ...init,
-    headers: {
-      ...(init?.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+export interface OfflineManifestResponse {
+  project: ProjectSummary;
+  access: ProjectAccess;
+  catalog: PlanCatalog;
+  groups: ProjectGroup[];
+  members: ProjectUser[];
+  documents: ProjectDocument[];
+  filters: ServerSavedFilter[];
+  issues: ServerIncidencia[];
+  syncedAt: string;
+}
+
+function shouldUseBearerAuth(): boolean {
+  return isNativeApp() || Boolean(getServerUrl()) || Boolean(getAuthToken());
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAuthToken();
+  const headers: Record<string, string> = {};
+  if (init?.body && !(init.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  if (init?.headers) {
+    Object.assign(headers, init.headers as Record<string, string>);
+  }
+  const url = getApiUrl(path);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      credentials: getServerUrl() ? 'omit' : 'same-origin',
+      ...init,
+      headers,
+    });
+    markServerReachable(true);
+  } catch (err) {
+    if (isNetworkError(err)) markServerReachable(false);
+    throw err;
+  }
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) {
-    throw new Error(data.error || `Error ${res.status}`);
+    const err = new Error(data.error || `Error ${res.status}`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return data;
+}
+
+export async function fetchAuthenticatedMediaUrl(urlPath: string): Promise<string> {
+  const token = getAuthToken();
+  const fullUrl = getApiUrl(urlPath);
+  if (!token && !getServerUrl()) return fullUrl;
+  const res = await fetch(fullUrl, {
+    credentials: getServerUrl() ? 'omit' : 'same-origin',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error('No se pudo cargar el adjunto.');
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
 }
 
 export const api = {
   // Auth
   me: () => request<{ user: AuthUser | null }>('/api/auth/me'),
   login: (email: string, password: string) =>
-    request<{ user: AuthUser }>('/api/auth/login', {
+    request<{ user: AuthUser; token?: string }>('/api/auth/login', {
       method: 'POST',
+      headers: shouldUseBearerAuth() ? { 'X-Auth-Mode': 'bearer' } : undefined,
       body: JSON.stringify({ email, password }),
     }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
@@ -174,10 +234,15 @@ export const api = {
       };
     }>(`/api/auth/invite/${encodeURIComponent(token)}`),
   acceptInvite: (token: string, fullName: string, password: string) =>
-    request<{ user: AuthUser; projectId: string }>('/api/auth/accept-invite', {
+    request<{ user: AuthUser; projectId: string; token?: string }>('/api/auth/accept-invite', {
       method: 'POST',
+      headers: shouldUseBearerAuth() ? { 'X-Auth-Mode': 'bearer' } : undefined,
       body: JSON.stringify({ token, fullName, password }),
     }),
+
+  // Manifiesto offline completo
+  getOfflineManifest: (projectId: string) =>
+    request<OfflineManifestResponse>(`/api/projects/${projectId}/offline-manifest`),
 
   // Proyectos & Grupos
   listProjects: () => request<{ projects: ProjectSummary[] }>('/api/projects'),
@@ -309,8 +374,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   async downloadRevisionFile(projectId: string, revisionId: string, filename: string): Promise<File> {
-    const res = await fetch(`/api/projects/${projectId}/revisions/${revisionId}/file`, {
-      credentials: 'same-origin',
+    const token = getAuthToken();
+    const res = await fetch(getApiUrl(`/api/projects/${projectId}/revisions/${revisionId}/file`), {
+      credentials: getServerUrl() ? 'omit' : 'same-origin',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('No se pudo descargar el archivo desde el servidor.');
     const blob = await res.blob();
@@ -342,6 +409,7 @@ export const api = {
   createIssue: (
     projectId: string,
     payload: {
+      clientId?: string;
       recordType: 'incidencia' | 'observacion' | 'tarea';
       titulo: string;
       descripcion: string;
@@ -358,21 +426,40 @@ export const api = {
       vista: Incidencia['vista'];
     },
   ) =>
-    request<{ issue: ServerIncidencia }>(`/api/projects/${projectId}/issues`, {
+    request<{ issue: ServerIncidencia; deduplicated?: boolean }>(`/api/projects/${projectId}/issues`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  applyIssueAction: (projectId: string, issueId: string, accion: IncidenciaAccion, texto: string) =>
-    request<{ issue: ServerIncidencia }>(`/api/projects/${projectId}/issues/${issueId}/actions`, {
-      method: 'POST',
-      body: JSON.stringify({ accion, texto }),
-    }),
-  uploadIssueAttachment: (projectId: string, issueId: string, file: File) => {
+  applyIssueAction: (
+    projectId: string,
+    issueId: string,
+    accion: IncidenciaAccion,
+    texto: string,
+    opts?: { clientId?: string },
+  ) =>
+    request<{ issue: ServerIncidencia; deduplicated?: boolean }>(
+      `/api/projects/${projectId}/issues/${issueId}/actions`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ accion, texto, ...(opts?.clientId ? { clientId: opts.clientId } : {}) }),
+      },
+    ),
+  uploadIssueAttachment: (
+    projectId: string,
+    issueId: string,
+    file: File,
+    opts?: { clientId?: string },
+  ) => {
     const fd = new FormData();
+    if (opts?.clientId) fd.append('clientId', opts.clientId);
     fd.append('file', file);
-    return request<{ attachment: ServerAttachment }>(
+    return request<{ attachment: ServerAttachment; deduplicated?: boolean }>(
       `/api/projects/${projectId}/issues/${issueId}/attachments`,
-      { method: 'POST', body: fd },
+      {
+        method: 'POST',
+        headers: opts?.clientId ? { 'X-Client-Id': opts.clientId } : undefined,
+        body: fd,
+      },
     );
   },
 };

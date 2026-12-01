@@ -4,8 +4,8 @@ import type { FastifyInstance } from 'fastify';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { db } from '../db/index';
 import { attachments, groups, issueEvents, issues, users } from '../db/schema';
-import { requireAuth } from '../lib/auth';
-import { requireProjectAccess } from '../lib/permissions';
+import { requireAuth, type AuthUser } from '../lib/auth';
+import { requireProjectAccess, type ProjectAccess } from '../lib/permissions';
 import { resolveStoragePath, saveBufferToStorage } from '../lib/storage';
 
 type IssueStatus = 'abierta' | 'asignada' | 'lista_revision' | 'cerrada';
@@ -108,22 +108,16 @@ function serializeIssue(
   };
 }
 
-export async function issueRoutes(app: FastifyInstance): Promise<void> {
-  app.get('/api/projects/:projectId/issues', async (req, reply) => {
-    const user = requireAuth(req, reply);
-    if (!user) return;
-    const { projectId } = req.params as { projectId: string };
-    const access = requireProjectAccess(user, projectId, reply);
-    if (!access) return;
+export function listProjectIssues(projectId: string, user: AuthUser, access: ProjectAccess) {
+  const allIssues = db
+    .select()
+    .from(issues)
+    .where(eq(issues.projectId, projectId))
+    .orderBy(desc(issues.createdAt))
+    .all();
 
-    const allIssues = db
-      .select()
-      .from(issues)
-      .where(eq(issues.projectId, projectId))
-      .orderBy(desc(issues.createdAt))
-      .all();
-
-    const visibleIssues = access.permissions.canViewAllIssues || access.isAdmin
+  const visibleIssues =
+    access.permissions.canViewAllIssues || access.isAdmin
       ? allIssues
       : allIssues.filter(
           (i) =>
@@ -132,40 +126,49 @@ export async function issueRoutes(app: FastifyInstance): Promise<void> {
             (i.assignedGroupId !== null && access.groupIds.includes(i.assignedGroupId)),
         );
 
-    const allEvents = db
-      .select({ ev: issueEvents })
-      .from(issueEvents)
-      .innerJoin(issues, eq(issues.id, issueEvents.issueId))
-      .where(eq(issues.projectId, projectId))
-      .orderBy(asc(issueEvents.createdAt))
-      .all()
-      .map((r) => r.ev);
+  const allEvents = db
+    .select({ ev: issueEvents })
+    .from(issueEvents)
+    .innerJoin(issues, eq(issues.id, issueEvents.issueId))
+    .where(eq(issues.projectId, projectId))
+    .orderBy(asc(issueEvents.createdAt))
+    .all()
+    .map((r) => r.ev);
 
-    const eventsByIssue = new Map<string, Array<typeof issueEvents.$inferSelect>>();
-    for (const ev of allEvents) {
-      const list = eventsByIssue.get(ev.issueId);
-      if (list) list.push(ev);
-      else eventsByIssue.set(ev.issueId, [ev]);
-    }
+  const eventsByIssue = new Map<string, Array<typeof issueEvents.$inferSelect>>();
+  for (const ev of allEvents) {
+    const list = eventsByIssue.get(ev.issueId);
+    if (list) list.push(ev);
+    else eventsByIssue.set(ev.issueId, [ev]);
+  }
 
-    const allFiles = db
-      .select()
-      .from(attachments)
-      .where(and(eq(attachments.projectId, projectId), eq(attachments.entityType, 'issue')))
-      .orderBy(asc(attachments.createdAt))
-      .all();
-    const filesByIssue = new Map<string, Array<typeof attachments.$inferSelect>>();
-    for (const f of allFiles) {
-      const list = filesByIssue.get(f.entityId);
-      if (list) list.push(f);
-      else filesByIssue.set(f.entityId, [f]);
-    }
+  const allFiles = db
+    .select()
+    .from(attachments)
+    .where(and(eq(attachments.projectId, projectId), eq(attachments.entityType, 'issue')))
+    .orderBy(asc(attachments.createdAt))
+    .all();
+  const filesByIssue = new Map<string, Array<typeof attachments.$inferSelect>>();
+  for (const f of allFiles) {
+    const list = filesByIssue.get(f.entityId);
+    if (list) list.push(f);
+    else filesByIssue.set(f.entityId, [f]);
+  }
 
-    return {
-      issues: visibleIssues.map((row) =>
-        serializeIssue(row, eventsByIssue.get(row.id) ?? [], filesByIssue.get(row.id) ?? []),
-      ),
-    };
+  return visibleIssues.map((row) =>
+    serializeIssue(row, eventsByIssue.get(row.id) ?? [], filesByIssue.get(row.id) ?? []),
+  );
+}
+
+export async function issueRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/api/projects/:projectId/issues', async (req, reply) => {
+    const user = requireAuth(req, reply);
+    if (!user) return;
+    const { projectId } = req.params as { projectId: string };
+    const access = requireProjectAccess(user, projectId, reply);
+    if (!access) return;
+
+    return { issues: listProjectIssues(projectId, user, access) };
   });
 
   app.post('/api/projects/:projectId/issues', async (req, reply) => {
@@ -179,6 +182,7 @@ export async function issueRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const body = (req.body ?? {}) as {
+      clientId?: string;
       recordType?: 'incidencia' | 'observacion' | 'tarea';
       titulo?: string;
       descripcion?: string;
@@ -200,6 +204,30 @@ export async function issueRoutes(app: FastifyInstance): Promise<void> {
       } | null;
       vista?: { position: [number, number, number]; target: [number, number, number] } | null;
     };
+
+    const clientId = (body.clientId ?? '').trim() || null;
+    if (clientId) {
+      const existing = db
+        .select()
+        .from(issues)
+        .where(and(eq(issues.projectId, projectId), eq(issues.clientId, clientId)))
+        .get();
+      if (existing) {
+        const events = db
+          .select()
+          .from(issueEvents)
+          .where(eq(issueEvents.issueId, existing.id))
+          .orderBy(asc(issueEvents.createdAt))
+          .all();
+        const files = db
+          .select()
+          .from(attachments)
+          .where(and(eq(attachments.entityType, 'issue'), eq(attachments.entityId, existing.id)))
+          .orderBy(asc(attachments.createdAt))
+          .all();
+        return reply.code(200).send({ issue: serializeIssue(existing, events, files), deduplicated: true });
+      }
+    }
 
     const titulo = (body.titulo ?? '').trim();
     if (!titulo) return reply.code(400).send({ error: 'El título es obligatorio.' });
@@ -245,6 +273,7 @@ export async function issueRoutes(app: FastifyInstance): Promise<void> {
         elementType: body.elemento?.tipoIfc ?? null,
         storey: body.elemento?.nivel ?? null,
         viewpointJson: body.vista ? JSON.stringify(body.vista) : null,
+        clientId,
         createdAt: now,
         updatedAt: now,
       })
@@ -285,7 +314,31 @@ export async function issueRoutes(app: FastifyInstance): Promise<void> {
       .get();
     if (!issue) return reply.code(404).send({ error: 'Incidencia no encontrada.' });
 
-    const body = (req.body ?? {}) as { accion?: IssueAction; texto?: string };
+    const body = (req.body ?? {}) as { accion?: IssueAction; texto?: string; clientId?: string };
+    const clientId = (body.clientId ?? '').trim() || null;
+    if (clientId) {
+      const existingEvent = db
+        .select()
+        .from(issueEvents)
+        .where(and(eq(issueEvents.issueId, issueId), eq(issueEvents.clientId, clientId)))
+        .get();
+      if (existingEvent) {
+        const events = db
+          .select()
+          .from(issueEvents)
+          .where(eq(issueEvents.issueId, issueId))
+          .orderBy(asc(issueEvents.createdAt))
+          .all();
+        const files = db
+          .select()
+          .from(attachments)
+          .where(and(eq(attachments.entityType, 'issue'), eq(attachments.entityId, issueId)))
+          .orderBy(asc(attachments.createdAt))
+          .all();
+        return { issue: serializeIssue(issue, events, files), deduplicated: true };
+      }
+    }
+
     const accion = body.accion;
     if (!accion || !(accion in ACTION_RULES)) {
       return reply.code(400).send({ error: 'Acción no válida.' });
@@ -328,6 +381,7 @@ export async function issueRoutes(app: FastifyInstance): Promise<void> {
         fromStatus: accion === 'comentar' ? null : issue.status,
         toStatus: accion === 'comentar' ? null : nextStatus,
         body: texto || null,
+        clientId,
         createdAt: now,
       })
       .run();
@@ -365,7 +419,40 @@ export async function issueRoutes(app: FastifyInstance): Promise<void> {
     const filePart = await req.file();
     if (!filePart) return reply.code(400).send({ error: 'Adjunta un archivo o imagen.' });
 
+    const headerClientId =
+      typeof req.headers['x-client-id'] === 'string' ? req.headers['x-client-id'].trim() : '';
+    const fields = filePart.fields as Record<string, { value?: string } | undefined>;
+    const clientId = (fields.clientId?.value ?? headerClientId).trim() || null;
+
     const buffer = await filePart.toBuffer();
+
+    if (clientId) {
+      const existingAtt = db
+        .select()
+        .from(attachments)
+        .where(
+          and(
+            eq(attachments.entityType, 'issue'),
+            eq(attachments.entityId, issueId),
+            eq(attachments.clientId, clientId),
+          ),
+        )
+        .get();
+      if (existingAtt) {
+        return reply.code(200).send({
+          attachment: {
+            id: existingAtt.id,
+            filename: existingAtt.filename,
+            mimeType: existingAtt.mimeType,
+            sizeBytes: existingAtt.sizeBytes,
+            createdAt: existingAtt.createdAt,
+            url: `/api/projects/${projectId}/attachments/${existingAtt.id}`,
+          },
+          deduplicated: true,
+        });
+      }
+    }
+
     const stored = saveBufferToStorage(projectId, filePart.filename, buffer);
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
@@ -381,6 +468,7 @@ export async function issueRoutes(app: FastifyInstance): Promise<void> {
         mimeType: filePart.mimetype || 'application/octet-stream',
         sizeBytes: stored.sizeBytes,
         uploadedBy: user.id,
+        clientId,
         createdAt: now,
       })
       .run();
@@ -412,7 +500,10 @@ export async function issueRoutes(app: FastifyInstance): Promise<void> {
     const absPath = resolveStoragePath(row.storageKey);
     if (!absPath) return reply.code(404).send({ error: 'Archivo no disponible en disco.' });
 
+    const stat = fs.statSync(absPath);
     reply.header('Content-Type', row.mimeType);
+    reply.header('Content-Length', String(stat.size));
+    reply.header('Cache-Control', 'private, max-age=31536000, immutable');
     return reply.send(fs.createReadStream(absPath));
   });
 }

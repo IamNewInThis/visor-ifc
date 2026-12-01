@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS issues (
   element_type TEXT,
   storey TEXT,
   viewpoint_json TEXT,
+  client_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -170,6 +171,7 @@ CREATE TABLE IF NOT EXISTS issue_events (
   from_status TEXT,
   to_status TEXT,
   body TEXT,
+  client_id TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_issue_events_issue ON issue_events(issue_id);
@@ -184,6 +186,7 @@ CREATE TABLE IF NOT EXISTS attachments (
   mime_type TEXT NOT NULL,
   size_bytes INTEGER NOT NULL,
   uploaded_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  client_id TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entity_type, entity_id);
@@ -208,8 +211,27 @@ CREATE TABLE IF NOT EXISTS plan_levels (
 CREATE UNIQUE INDEX IF NOT EXISTS plan_levels_project_name_idx ON plan_levels(project_id, name);
 `;
 
+function ensureOfflineSyncColumns(): void {
+  const tables = ['issues', 'issue_events', 'attachments'] as const;
+  for (const table of tables) {
+    const cols = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'client_id')) {
+      sqlite.exec(`ALTER TABLE ${table} ADD COLUMN client_id TEXT`);
+    }
+  }
+  sqlite.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS issues_project_client_id_idx
+      ON issues(project_id, client_id) WHERE client_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS issue_events_issue_client_id_idx
+      ON issue_events(issue_id, client_id) WHERE client_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS attachments_entity_client_id_idx
+      ON attachments(entity_type, entity_id, client_id) WHERE client_id IS NOT NULL;
+  `);
+}
+
 export function initDatabase(): { seededAdmin?: { email: string; password: string } } {
   sqlite.exec(DDL);
+  ensureOfflineSyncColumns();
   // Migración: obras existentes reciben catálogo por defecto y los valores ya usados en documentos
   syncPlanCatalogs();
 
