@@ -1,6 +1,6 @@
 import './style.css';
 import { IfcViewer, type IfcSelection } from './ifcViewer';
-import { PdfViewer } from './pdfViewer';
+import { MAX_ZOOM, MIN_ZOOM, PdfViewer } from './pdfViewer';
 import {
   isValidCalibration,
   planPointErrorMeters,
@@ -2818,10 +2818,11 @@ const pdfViewer = new PdfViewer(pdfCanvas, el('plan-area'), (page, pages, zoom) 
   el('plan-meta').textContent = `${pages} página${pages === 1 ? '' : 's'}`;
   el('page-indicator').textContent = `${page} / ${pages}`;
   el('zoom-indicator').textContent = `${Math.round(zoom * 100)}%`;
+  pdfControls.classList.toggle('is-single-page', pages <= 1);
   prevPage.disabled = page <= 1;
   nextPage.disabled = page >= pages;
-  zoomOut.disabled = zoom <= 0.5;
-  zoomIn.disabled = zoom >= 3;
+  zoomOut.disabled = zoom <= MIN_ZOOM + 0.001;
+  zoomIn.disabled = zoom >= MAX_ZOOM - 0.001;
 });
 
 ifcInput.addEventListener('change', async () => {

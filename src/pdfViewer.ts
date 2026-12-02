@@ -1,14 +1,20 @@
 import * as pdfjs from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
+import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 12;
-// Tope seguro de píxeles de canvas: en móvil evita cierres GPU/RAM en Android gama media
-const MAX_CANVAS_PIXELS_DESKTOP = 24_000_000;
-const MAX_CANVAS_PIXELS_MOBILE = 8_000_000;
+export const MIN_ZOOM = 0.25;
+export const MAX_ZOOM = 40;
+
+// Topes seguros de píxeles para el tile visible (siempre cubre solo viewport + overscan, sin importar el zoom)
+const MAX_DETAIL_PIXELS_DESKTOP = 16_000_000;
+const MAX_DETAIL_PIXELS_MOBILE = 8_000_000;
+const MAX_BASE_PIXELS_DESKTOP = 5_000_000;
+const MAX_BASE_PIXELS_MOBILE = 2_500_000;
+const MAX_CANVAS_DIM_DESKTOP = 8192;
+const MAX_CANVAS_DIM_MOBILE = 4096;
+const OVERSCAN_RATIO = 0.25;
 
 function isTouchCompactDevice(): boolean {
   return typeof window !== 'undefined' && (window.innerWidth <= 820 || navigator.maxTouchPoints > 0);
@@ -16,17 +22,26 @@ function isTouchCompactDevice(): boolean {
 
 export class PdfViewer {
   private document: PDFDocumentProxy | null = null;
-  private renderTask: RenderTask | null = null;
+  private currentPage: PDFPageProxy | null = null;
+  private detailRenderTask: RenderTask | null = null;
+  private baseRenderTask: RenderTask | null = null;
+  private renderSeq = 0;
   private pageNumber = 1;
   private zoom = 1;
   private renderedZoom = 1;
   private baseWidth = 1;
   private baseHeight = 1;
   private fitScale = 1;
+  // Región normalizada [0..1] actualmente dibujada en el canvas de detalle (#pdf-canvas)
+  private tileU0 = 0;
+  private tileV0 = 0;
+  private tileU1 = 1;
+  private tileV1 = 1;
+  private hasDetailTile = false;
   // Cámara 2D libre (posición de la esquina superior izquierda del plano respecto a #plan-area)
   private panX = 0;
   private panY = 0;
-  private wheelTimer: number | null = null;
+  private detailTimer: number | null = null;
   private resizeTimer: number | null = null;
   private dragging = false;
   private dragStartX = 0;
@@ -35,6 +50,7 @@ export class PdfViewer {
   private dragOriginPanY = 0;
   private lastContainerW = 0;
   private lastContainerH = 0;
+  private readonly baseCanvas: HTMLCanvasElement;
   private readonly overlay: SVGSVGElement;
   private cameraMarker: { u: number; v: number; angleRad: number } | null = null;
   private calibrationPins: Array<{ label: string; u: number; v: number }> = [];
@@ -55,6 +71,22 @@ export class PdfViewer {
     private readonly container: HTMLElement,
     private readonly onChange: (page: number, pages: number, zoom: number) => void,
   ) {
+    // Capa base de página completa para que al arrastrar/zoomear rápido nunca haya bordes blancos
+    this.baseCanvas = document.createElement('canvas');
+    this.baseCanvas.className = 'pdf-base-canvas';
+    this.baseCanvas.setAttribute('aria-hidden', 'true');
+    this.baseCanvas.hidden = this.canvas.hidden;
+    this.canvas.before(this.baseCanvas);
+
+    // Sincronizar visibilidad de la capa base cuando main.ts oculta/muestra #pdf-canvas (ej. cambio a DWG/DXF)
+    const mo = new MutationObserver(() => {
+      this.baseCanvas.hidden = this.canvas.hidden;
+      if (this.canvas.hidden) {
+        this.overlay.replaceChildren();
+      }
+    });
+    mo.observe(this.canvas, { attributes: true, attributeFilter: ['hidden'] });
+
     this.overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     this.overlay.classList.add('pdf-overlay');
     this.overlay.setAttribute('aria-hidden', 'true');
@@ -152,13 +184,60 @@ export class PdfViewer {
 
   private isInsideUiOverlay(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false;
-    return Boolean(target.closest('#plans-drawer, button, input, select, a, label'));
+    return Boolean(
+      target.closest('#plans-drawer, #calib-banner, #pdf-controls, .plan-floating-bar, button, input, select, a, label'),
+    );
   }
 
   private applyTransform(): void {
-    const scaleFactor = this.zoom / Math.max(0.0001, this.renderedZoom);
-    this.canvas.style.transform = `translate3d(${this.panX}px, ${this.panY}px, 0) scale(${scaleFactor})`;
+    const planW = this.baseWidth * this.fitScale * this.zoom;
+    const planH = this.baseHeight * this.fitScale * this.zoom;
+
+    // Capa base: página completa posicionada en (panX, panY) escalada por zoom
+    this.baseCanvas.style.transform = `translate3d(${this.panX}px, ${this.panY}px, 0) scale(${this.zoom})`;
+
+    // Capa de detalle: recorte de alta nitidez posicionado en su coordenada normalizada (tileU0, tileV0)
+    if (this.hasDetailTile) {
+      const scaleFactor = this.zoom / Math.max(0.0001, this.renderedZoom);
+      const tx = this.panX + this.tileU0 * planW;
+      const ty = this.panY + this.tileV0 * planH;
+      this.canvas.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scaleFactor})`;
+    }
+
     this.drawOverlay();
+  }
+
+  private isViewportCoveredByTile(): boolean {
+    if (!this.hasDetailTile) return false;
+    if (Math.abs(this.zoom - this.renderedZoom) / Math.max(0.01, this.renderedZoom) > 0.03) {
+      return false;
+    }
+    const planW = this.baseWidth * this.fitScale * this.zoom;
+    const planH = this.baseHeight * this.fitScale * this.zoom;
+    if (planW <= 0 || planH <= 0) return true;
+
+    const cw = this.container.clientWidth;
+    const ch = this.container.clientHeight;
+    const visU0 = Math.max(0, -this.panX / planW);
+    const visV0 = Math.max(0, -this.panY / planH);
+    const visU1 = Math.min(1, (cw - this.panX) / planW);
+    const visV1 = Math.min(1, (ch - this.panY) / planH);
+    const eps = 0.002;
+
+    return (
+      visU0 >= this.tileU0 - eps &&
+      visV0 >= this.tileV0 - eps &&
+      visU1 <= this.tileU1 + eps &&
+      visV1 <= this.tileV1 + eps
+    );
+  }
+
+  private scheduleDetailRender(delayMs = 85): void {
+    if (this.detailTimer !== null) window.clearTimeout(this.detailTimer);
+    this.detailTimer = window.setTimeout(() => {
+      this.detailTimer = null;
+      void this.renderDetail();
+    }, delayMs);
   }
 
   private centerPlan(): void {
@@ -193,12 +272,7 @@ export class PdfViewer {
     if (this.document) {
       this.onChange(this.pageNumber, this.document.numPages, this.zoom);
     }
-
-    if (this.wheelTimer !== null) window.clearTimeout(this.wheelTimer);
-    this.wheelTimer = window.setTimeout(() => {
-      this.wheelTimer = null;
-      void this.render(false);
-    }, 110);
+    this.scheduleDetailRender(95);
   }
 
   private bindInteractions(): void {
@@ -216,6 +290,7 @@ export class PdfViewer {
           this.panX -= dx;
           this.clampPan();
           this.applyTransform();
+          if (!this.isViewportCoveredByTile()) this.scheduleDetailRender(90);
           return;
         }
 
@@ -225,6 +300,7 @@ export class PdfViewer {
           this.panY -= e.deltaY;
           this.clampPan();
           this.applyTransform();
+          if (!this.isViewportCoveredByTile()) this.scheduleDetailRender(90);
           return;
         }
 
@@ -318,11 +394,7 @@ export class PdfViewer {
         if (this.document) {
           this.onChange(this.pageNumber, this.document.numPages, this.zoom);
         }
-        if (this.wheelTimer !== null) window.clearTimeout(this.wheelTimer);
-        this.wheelTimer = window.setTimeout(() => {
-          this.wheelTimer = null;
-          void this.render(false);
-        }, 140);
+        this.scheduleDetailRender(120);
         return;
       }
 
@@ -334,6 +406,9 @@ export class PdfViewer {
       this.panY = this.dragOriginPanY + dy;
       this.clampPan();
       this.applyTransform();
+      if (!this.isViewportCoveredByTile()) {
+        this.scheduleDetailRender(120);
+      }
     });
 
     const stopDrag = (e: PointerEvent) => {
@@ -363,7 +438,22 @@ export class PdfViewer {
       }
       if (!hadPointer && !wasDragging) return;
       if (endedPinch) {
-        void this.render(false);
+        if (this.detailTimer !== null) {
+          window.clearTimeout(this.detailTimer);
+          this.detailTimer = null;
+        }
+        void this.renderDetail();
+        return;
+      }
+
+      if (this.dragMoved) {
+        if (!this.isViewportCoveredByTile()) {
+          if (this.detailTimer !== null) {
+            window.clearTimeout(this.detailTimer);
+            this.detailTimer = null;
+          }
+          void this.renderDetail();
+        }
         return;
       }
 
@@ -416,28 +506,33 @@ export class PdfViewer {
       if (this.resizeTimer !== null) window.clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => {
         this.resizeTimer = null;
-        void this.render(true);
+        void this.renderFull(true);
       }, 120);
     });
     ro.observe(this.container);
   }
 
   async open(file: File): Promise<number> {
-    this.renderTask?.cancel();
+    this.cancelRenders();
+    this.currentPage = null;
     await this.document?.cleanup();
     this.document = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
     this.pageNumber = 1;
     this.zoom = 1;
+    this.hasDetailTile = false;
+    this.baseCanvas.hidden = false;
     this.container.classList.add('has-pdf');
-    await this.render(true);
+    await this.renderFull(true);
     return this.document.numPages;
   }
 
   async changePage(delta: number): Promise<void> {
     if (!this.document) return;
     this.pageNumber = Math.max(1, Math.min(this.document.numPages, this.pageNumber + delta));
+    this.currentPage = null;
     this.zoom = 1;
-    await this.render(true);
+    this.hasDetailTile = false;
+    await this.renderFull(true);
   }
 
   async changeZoom(factor: number): Promise<void> {
@@ -450,72 +545,170 @@ export class PdfViewer {
   async resetZoom(): Promise<void> {
     if (!this.document) return;
     this.zoom = 1;
-    await this.render(true);
+    await this.renderFull(true);
   }
 
-  private async render(recomputeFit: boolean): Promise<void> {
-    if (!this.document) return;
-    this.renderTask?.cancel();
-    const page = await this.document.getPage(this.pageNumber);
+  private cancelRenders(): void {
+    if (this.detailTimer !== null) {
+      window.clearTimeout(this.detailTimer);
+      this.detailTimer = null;
+    }
+    this.detailRenderTask?.cancel();
+    this.detailRenderTask = null;
+    this.baseRenderTask?.cancel();
+    this.baseRenderTask = null;
+  }
+
+  private async ensurePage(): Promise<PDFPageProxy | null> {
+    if (!this.document) return null;
+    if (this.currentPage && this.currentPage.pageNumber === this.pageNumber) {
+      return this.currentPage;
+    }
+    this.currentPage = await this.document.getPage(this.pageNumber);
+    return this.currentPage;
+  }
+
+  private async renderFull(recomputeFit: boolean): Promise<void> {
+    const page = await this.ensurePage();
+    if (!page || !this.document) return;
+
     const base = page.getViewport({ scale: 1 });
     this.baseWidth = base.width;
     this.baseHeight = base.height;
 
     if (recomputeFit) {
-      const availW = Math.max(200, this.container.clientWidth - 36);
-      const availH = Math.max(200, this.container.clientHeight - 36);
+      const availW = Math.max(200, this.container.clientWidth - 24);
+      const availH = Math.max(200, this.container.clientHeight - 24);
       this.lastContainerW = this.container.clientWidth;
       this.lastContainerH = this.container.clientHeight;
       this.fitScale = Math.max(0.15, Math.min(availW / base.width, availH / base.height));
+      this.centerPlan();
     }
 
-    const targetZoom = this.zoom;
-    const cssScale = this.fitScale * targetZoom;
-    const viewport = page.getViewport({ scale: cssScale });
+    await this.renderBaseLayer(page);
+    await this.renderDetail();
+  }
 
-    // Máxima nitidez respetando devicePixelRatio y el límite seguro de píxeles del canvas
+  private async renderBaseLayer(page: PDFPageProxy): Promise<void> {
+    this.baseRenderTask?.cancel();
+    const cssW = this.baseWidth * this.fitScale;
+    const cssH = this.baseHeight * this.fitScale;
     const mobile = isTouchCompactDevice();
-    const maxPixels = mobile ? MAX_CANVAS_PIXELS_MOBILE : MAX_CANVAS_PIXELS_DESKTOP;
-    const desiredRatio = Math.min(window.devicePixelRatio || 1, mobile ? 1.75 : 2.5);
-    const maxRatioByArea = Math.sqrt(maxPixels / Math.max(1, viewport.width * viewport.height));
-    const ratio = Math.max(1, Math.min(desiredRatio, maxRatioByArea));
+    const maxPixels = mobile ? MAX_BASE_PIXELS_MOBILE : MAX_BASE_PIXELS_DESKTOP;
+    const maxDim = mobile ? 2560 : 3072;
+    const desiredRatio = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2);
+    const maxByArea = Math.sqrt(maxPixels / Math.max(1, cssW * cssH));
+    const maxByDim = maxDim / Math.max(1, cssW, cssH);
+    const ratio = Math.max(0.5, Math.min(desiredRatio, maxByArea, maxByDim));
 
-    // Renderizar sobre canvas temporal para evitar parpadeo mientras dibuja PDF.js
+    const viewport = page.getViewport({ scale: this.fitScale });
     const offscreen = document.createElement('canvas');
-    offscreen.width = Math.max(1, Math.floor(viewport.width * ratio));
-    offscreen.height = Math.max(1, Math.floor(viewport.height * ratio));
+    offscreen.width = Math.max(1, Math.round(viewport.width * ratio));
+    offscreen.height = Math.max(1, Math.round(viewport.height * ratio));
     const offCtx = offscreen.getContext('2d');
-    if (!offCtx) throw new Error('El navegador no pudo dibujar el plano.');
+    if (!offCtx) return;
     offCtx.imageSmoothingEnabled = true;
     offCtx.imageSmoothingQuality = 'high';
 
-    this.renderTask = page.render({
+    const task = page.render({
       canvas: offscreen,
       canvasContext: offCtx,
       viewport,
       transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0],
     });
+    this.baseRenderTask = task;
     try {
-      await this.renderTask.promise;
+      await task.promise;
     } catch (error) {
       if (error instanceof Error && error.name === 'RenderingCancelledException') return;
       throw error;
     }
+    if (this.baseRenderTask !== task) return;
+    this.baseRenderTask = null;
+
+    this.baseCanvas.width = offscreen.width;
+    this.baseCanvas.height = offscreen.height;
+    this.baseCanvas.style.width = `${cssW}px`;
+    this.baseCanvas.style.height = `${cssH}px`;
+    const ctx = this.baseCanvas.getContext('2d');
+    if (ctx) ctx.drawImage(offscreen, 0, 0);
+    this.applyTransform();
+  }
+
+  private async renderDetail(): Promise<void> {
+    const page = await this.ensurePage();
+    if (!page || !this.document) return;
+
+    this.detailRenderTask?.cancel();
+    const seq = ++this.renderSeq;
+
+    const targetZoom = this.zoom;
+    const cssScale = this.fitScale * targetZoom;
+    const viewport = page.getViewport({ scale: cssScale });
+    const planW = viewport.width;
+    const planH = viewport.height;
+    const cw = Math.max(1, this.container.clientWidth);
+    const ch = Math.max(1, this.container.clientHeight);
+
+    // Recortar al área visible + margen overscan para mantener nitidez vectorial a cualquier zoom (hasta 4000%)
+    const overscanX = cw * OVERSCAN_RATIO;
+    const overscanY = ch * OVERSCAN_RATIO;
+    const cropLeft = Math.max(0, Math.floor(-this.panX - overscanX));
+    const cropTop = Math.max(0, Math.floor(-this.panY - overscanY));
+    const cropRight = Math.min(Math.ceil(planW), Math.ceil(cw - this.panX + overscanX));
+    const cropBottom = Math.min(Math.ceil(planH), Math.ceil(ch - this.panY + overscanY));
+    const cropW = Math.max(1, cropRight - cropLeft);
+    const cropH = Math.max(1, cropBottom - cropTop);
+
+    const mobile = isTouchCompactDevice();
+    const maxPixels = mobile ? MAX_DETAIL_PIXELS_MOBILE : MAX_DETAIL_PIXELS_DESKTOP;
+    const maxDim = mobile ? MAX_CANVAS_DIM_MOBILE : MAX_CANVAS_DIM_DESKTOP;
+    const nativeDpr = window.devicePixelRatio || 1;
+    const desiredRatio = Math.min(Math.max(nativeDpr, 1.5), mobile ? 2.75 : 3);
+    const maxByArea = Math.sqrt(maxPixels / Math.max(1, cropW * cropH));
+    const maxByDim = maxDim / Math.max(1, cropW, cropH);
+    const ratio = Math.max(1, Math.min(desiredRatio, maxByArea, maxByDim));
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = Math.max(1, Math.round(cropW * ratio));
+    offscreen.height = Math.max(1, Math.round(cropH * ratio));
+    const offCtx = offscreen.getContext('2d');
+    if (!offCtx) throw new Error('El navegador no pudo dibujar el plano.');
+    offCtx.imageSmoothingEnabled = true;
+    offCtx.imageSmoothingQuality = 'high';
+
+    const task = page.render({
+      canvas: offscreen,
+      canvasContext: offCtx,
+      viewport,
+      transform: [ratio, 0, 0, ratio, -cropLeft * ratio, -cropTop * ratio],
+    });
+    this.detailRenderTask = task;
+    try {
+      await task.promise;
+    } catch (error) {
+      if (error instanceof Error && error.name === 'RenderingCancelledException') return;
+      throw error;
+    }
+    if (seq !== this.renderSeq) return;
+    this.detailRenderTask = null;
 
     this.canvas.width = offscreen.width;
     this.canvas.height = offscreen.height;
-    this.canvas.style.width = `${viewport.width}px`;
-    this.canvas.style.height = `${viewport.height}px`;
+    this.canvas.style.width = `${cropW}px`;
+    this.canvas.style.height = `${cropH}px`;
     const ctx = this.canvas.getContext('2d');
     if (ctx) ctx.drawImage(offscreen, 0, 0);
 
     this.renderedZoom = targetZoom;
-    if (recomputeFit) {
-      this.centerPlan();
-    } else {
-      this.clampPan();
-      this.applyTransform();
-    }
+    this.tileU0 = cropLeft / Math.max(1, planW);
+    this.tileV0 = cropTop / Math.max(1, planH);
+    this.tileU1 = (cropLeft + cropW) / Math.max(1, planW);
+    this.tileV1 = (cropTop + cropH) / Math.max(1, planH);
+    this.hasDetailTile = true;
+
+    this.clampPan();
+    this.applyTransform();
     this.onChange(this.pageNumber, this.document.numPages, this.zoom);
   }
 }

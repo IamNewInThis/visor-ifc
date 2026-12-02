@@ -934,7 +934,21 @@ textarea.filter-input { resize: vertical; font-family: inherit; }
   cursor: grab;
   user-select: none;
   touch-action: none;
+  background: #eef2f1;
 }
+.plan-area.has-pdf .pdf-base-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  z-index: 1;
+  background: #fff;
+  box-shadow: 0 4px 20px rgba(15, 38, 48, 0.12);
+  pointer-events: none;
+}
+.plan-area.has-pdf .pdf-base-canvas[hidden] { display: none; }
 .plan-area.has-pdf #pdf-canvas {
   position: absolute;
   top: 0;
@@ -942,7 +956,8 @@ textarea.filter-input { resize: vertical; font-family: inherit; }
   margin: 0;
   transform-origin: 0 0;
   will-change: transform;
-  box-shadow: 0 4px 20px rgba(15, 38, 48, 0.14);
+  z-index: 2;
+  box-shadow: none;
 }
 .plan-area.is-panning { cursor: grabbing; }
 .pdf-overlay {
@@ -1558,4 +1573,202 @@ textarea.filter-input { resize: vertical; font-family: inherit; }
 
 @media (max-width: 420px) {
   .identity h1 { display: none; }
+}
+
+/* ---------- Layout compacto y modo Plano 2D full-bleed estilo Dalux ---------- */
+.topbar {
+  height: 56px;
+  padding: 8px 20px;
+}
+.identity {
+  gap: 10px;
+}
+.identity-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  font-size: 22px;
+}
+.topbar h1 {
+  font-size: 17px;
+}
+.workspace {
+  height: calc(100vh - 178px);
+  padding: 10px;
+  gap: 10px;
+}
+.pane-head,
+.model-pane .pane-head {
+  height: auto;
+  min-height: 50px;
+  padding: 8px 14px;
+}
+.pane-head h2 {
+  font-size: 15px;
+  margin: 2px 0 0;
+}
+.inspector {
+  margin: 0 10px 10px;
+  min-height: 92px;
+  padding: 12px 16px;
+}
+
+/* Ocultar paginación cuando el PDF tiene solo 1 página */
+.plan-controls.is-single-page #prev-page,
+.plan-controls.is-single-page #page-indicator,
+.plan-controls.is-single-page #next-page,
+.plan-controls.is-single-page .control-divider {
+  display: none;
+}
+#zoom-indicator {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12px;
+  color: #1c3a42;
+  padding: 3px 6px;
+  border-radius: 6px;
+  user-select: none;
+}
+#zoom-indicator:hover {
+  background: #e2ebe7;
+}
+
+/* Modo Solo Plano (Desktop y Móvil): canvas a pantalla completa con controles flotantes */
+.workspace[data-view-mode='2d'] + .inspector {
+  display: none;
+}
+.workspace[data-view-mode='2d'] {
+  height: calc(100vh - 56px);
+  padding: 0;
+  gap: 0;
+}
+.workspace[data-view-mode='2d'] .plan-pane {
+  position: relative;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: #eef2f1;
+}
+.workspace[data-view-mode='2d'] .plan-pane .plan-area {
+  position: absolute;
+  inset: 0;
+  background: #eef2f1;
+}
+.workspace[data-view-mode='2d'] .plan-pane .pane-head {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 10;
+  height: auto;
+  min-height: 0;
+  padding: 5px 7px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(20, 38, 48, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(15, 38, 48, 0.12);
+}
+.workspace[data-view-mode='2d'] .plan-pane .pane-head > div:first-child {
+  display: none;
+}
+.workspace[data-view-mode='2d'] .plan-pane .pane-head .mode-button,
+.workspace[data-view-mode='2d'] .plan-pane .pane-head .file-button {
+  min-height: 30px;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+.workspace[data-view-mode='2d'] .plan-pane .file-strip {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 10;
+  height: 42px;
+  max-width: min(460px, calc(100% - 340px));
+  padding: 4px 10px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(20, 38, 48, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(15, 38, 48, 0.12);
+  gap: 8px;
+}
+.workspace[data-view-mode='2d'] .plan-pane .file-strip .strip-select {
+  max-width: none;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: #142630;
+  padding: 3px 4px;
+}
+.workspace[data-view-mode='2d'] .plan-pane .file-strip #plan-meta {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #5b747a;
+}
+.workspace[data-view-mode='2d'] .plan-pane #pdf-controls,
+.workspace[data-view-mode='2d'] .plan-pane #cad-hint {
+  position: absolute;
+  bottom: 14px;
+  right: 14px;
+  z-index: 10;
+  height: auto;
+  padding: 5px 8px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(20, 38, 48, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(15, 38, 48, 0.14);
+}
+.workspace[data-view-mode='2d'] .plan-pane .plans-drawer {
+  z-index: 20;
+}
+.workspace[data-view-mode='2d'] .plan-pane .calib-banner {
+  z-index: 18;
+}
+
+@media (max-width: 820px) {
+  .topbar {
+    height: auto;
+    min-height: 48px;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px;
+  }
+  .workspace {
+    height: calc(100dvh - 50px - 60px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+  .workspace[data-view-mode='2d'] {
+    height: calc(100dvh - 50px - 60px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    padding: 0;
+    gap: 0;
+  }
+  .workspace[data-view-mode='2d'] .plan-pane .file-strip {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    max-width: none;
+    height: 36px;
+    padding: 3px 8px;
+  }
+  .workspace[data-view-mode='2d'] .plan-pane .pane-head {
+    top: 50px;
+    right: 8px;
+    left: auto;
+    padding: 4px 6px;
+  }
+  .workspace[data-view-mode='2d'] .plan-pane .pane-head .mode-button,
+  .workspace[data-view-mode='2d'] .plan-pane .pane-head .file-button {
+    min-height: 30px;
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .workspace[data-view-mode='2d'] .plan-pane #pdf-controls,
+  .workspace[data-view-mode='2d'] .plan-pane #cad-hint {
+    bottom: 10px;
+    right: 10px;
+    padding: 4px 6px;
+  }
 }
